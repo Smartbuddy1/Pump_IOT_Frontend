@@ -4,6 +4,15 @@
  * (Super Admin Dashboard, OMC Dashboard, and RO Dashboard).
  */
 
+const toLocalYmd = (val) => {
+  const d = val instanceof Date ? val : new Date(val || Date.now());
+  if (isNaN(d.getTime())) {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  }
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
 export const getConsolidatedAlerts = ({
   rawAlerts = [],
   machines = [],
@@ -21,6 +30,14 @@ export const getConsolidatedAlerts = ({
     String(user?.name || '').toLowerCase().includes('iocl')
   );
   const userOmcId = user?.omcId || user?.omc_id;
+  const todayYmd = toLocalYmd(new Date());
+  const isMachineInactive = (m) => {
+    if (!m) return false;
+    const statusStr = String(m.status || '').toLowerCase();
+    const matchedRo = ros.find(r => String(r.id) === String(m.ro_id || m.roId) || (m.roName && r.name === m.roName));
+    const roInactive = matchedRo && String(matchedRo.status || '').toLowerCase() === 'inactive';
+    return statusStr === 'inactive' || statusStr === 'offline' || roInactive;
+  };
 
   let activeMachinesForUser = machines;
   let filteredRawAlerts = [...rawAlerts];
@@ -103,10 +120,10 @@ export const getConsolidatedAlerts = ({
     } else {
       resolvedRo = ros.find(r => String(r.id) === String(alert.ro_id || alert.roId) || r.name === alert.roName);
     }
-    let roName = resolvedRo ? resolvedRo.name : (machine?.roName || alert.roName || alert.ro || targetRoName || 'divya');
-    let roId = resolvedRo ? resolvedRo.id : (machine?.ro_id || machine?.roId || alert.ro_id || alert.roId || targetRoId);
+    let roName = resolvedRo ? resolvedRo.name : (machine?.roName || alert.roName || alert.ro || 'Retail Outlet');
+    let roId = resolvedRo ? resolvedRo.id : (machine?.ro_id || machine?.roId || alert.ro_id || alert.roId || '');
     if (!roName || roName === 'Unassigned' || roName.toLowerCase() === 'radha') {
-      roName = machine?.roName || targetRoName || 'divya';
+      roName = machine?.roName || 'Retail Outlet';
     }
 
     let alertType = alert.type || 'General';
@@ -116,9 +133,16 @@ export const getConsolidatedAlerts = ({
     else if (msg.includes('humid')) alertType = 'Humidity';
     else if (msg.includes('nh3') || msg.includes('ammonia')) alertType = 'NH3';
     else if (msg.includes('h2s') || msg.includes('hydrogen sulfide') || msg.includes('sulfide')) alertType = 'H2S';
+    else if (msg.includes('smoke')) alertType = 'Smoke';
     else if (msg.includes('odour') || msg.includes('voc')) alertType = 'Odour';
     
     const timestamp = alert.timestamp || alert.created_at || new Date().toISOString();
+    const rawDate = toLocalYmd(timestamp);
+    const roIsInactive = resolvedRo && String(resolvedRo.status || '').toLowerCase() === 'inactive';
+    // Hide today's alerts for currently Inactive machines/ROs; preserve past (< today) historical alerts
+    if (rawDate === todayYmd && (isMachineInactive(machine) || roIsInactive)) {
+      return null;
+    }
     let displayMachineId = machine?.name || alert.machineName || alert.machine_name || (isNaN(Number(alertMacStr)) ? alertMacStr : '') || (machine ? machine.id : '') || alertMacStr || 'SBP2T1001';
 
     let severity = alert.severity;
@@ -147,14 +171,15 @@ export const getConsolidatedAlerts = ({
       timestamp: timestamp,
       date: new Date(timestamp).toLocaleDateString('en-GB'),
       time: new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase(),
-      rawDate: new Date(timestamp).toISOString().split('T')[0],
+      rawDate: toLocalYmd(timestamp),
       rawTime: new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase()
     };
-  });
+  }).filter(Boolean);
 
   // 2. Generate Live Sensor Alerts based on active telemetry
   const liveAlerts = [];
   activeMachinesForUser.forEach(m => {
+    if (isMachineInactive(m)) return;
     const mId = m.name || m.id;
     const matchedRo = ros.find(r => String(r.id) === String(m.ro_id || m.roId) || r.name === m.roName);
     const mRoName = matchedRo ? matchedRo.name : (m.roName || 'Retail Outlet');
@@ -186,7 +211,7 @@ export const getConsolidatedAlerts = ({
           timestamp: nowIso,
           date: now.toLocaleDateString('en-GB'),
           time: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase(),
-          rawDate: nowIso.split('T')[0],
+          rawDate: toLocalYmd(now),
           rawTime: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase()
         });
       } else if (numT > 0 && numT <= lowT) {
@@ -205,7 +230,7 @@ export const getConsolidatedAlerts = ({
           timestamp: nowIso,
           date: now.toLocaleDateString('en-GB'),
           time: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase(),
-          rawDate: nowIso.split('T')[0],
+          rawDate: toLocalYmd(now),
           rawTime: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase()
         });
       }
@@ -232,7 +257,7 @@ export const getConsolidatedAlerts = ({
         timestamp: nowIso,
         date: now.toLocaleDateString('en-GB'),
         time: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase(),
-        rawDate: nowIso.split('T')[0],
+        rawDate: toLocalYmd(now),
         rawTime: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase()
       });
     }
@@ -258,7 +283,7 @@ export const getConsolidatedAlerts = ({
           timestamp: nowIso,
           date: now.toLocaleDateString('en-GB'),
           time: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase(),
-          rawDate: nowIso.split('T')[0],
+          rawDate: toLocalYmd(now),
           rawTime: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase()
         });
       }
@@ -286,7 +311,7 @@ export const getConsolidatedAlerts = ({
           timestamp: nowIso,
           date: now.toLocaleDateString('en-GB'),
           time: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase(),
-          rawDate: nowIso.split('T')[0],
+          rawDate: toLocalYmd(now),
           rawTime: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase()
         });
       }
@@ -314,7 +339,54 @@ export const getConsolidatedAlerts = ({
           timestamp: nowIso,
           date: now.toLocaleDateString('en-GB'),
           time: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase(),
-          rawDate: nowIso.split('T')[0],
+          rawDate: toLocalYmd(now),
+          rawTime: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase()
+        });
+      }
+    }
+
+    // Smoke (Elevated Warning >= smokeLimitLow 100 PPM, Danger >= smokeLimitDanger 300 PPM)
+    const rawSmoke = String(m.live_smoke ?? m.liveSmoke ?? '').replace(/[^\d.-]/g, '');
+    const numSmoke = parseFloat(rawSmoke);
+    const dangerSmoke = parseFloat(m.smokeLimitDanger || m.smoke_limit_danger || 300);
+    const lowSmoke = parseFloat(m.smokeLimitLow || m.smoke_limit_low || 100);
+    if (!isNaN(numSmoke)) {
+      if (numSmoke >= dangerSmoke) {
+        liveAlerts.push({
+          id: `live-smoke-danger-${mId}`,
+          machineId: mId,
+          machineName: mId,
+          ro: mRoName,
+          roName: mRoName,
+          ro_id: mRoId,
+          roId: mRoId,
+          type: 'Smoke',
+          issue: `Dangerous Smoke detected (${numSmoke} PPM >= ${dangerSmoke} PPM limit)`,
+          severity: 'Danger',
+          status: 'Open',
+          timestamp: nowIso,
+          date: now.toLocaleDateString('en-GB'),
+          time: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase(),
+          rawDate: toLocalYmd(now),
+          rawTime: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase()
+        });
+      } else if (numSmoke >= lowSmoke) {
+        liveAlerts.push({
+          id: `live-smoke-low-${mId}`,
+          machineId: mId,
+          machineName: mId,
+          ro: mRoName,
+          roName: mRoName,
+          ro_id: mRoId,
+          roId: mRoId,
+          type: 'Smoke',
+          issue: `Elevated Smoke alert (${numSmoke} PPM >= ${lowSmoke} PPM limit)`,
+          severity: 'Low',
+          status: 'Open',
+          timestamp: nowIso,
+          date: now.toLocaleDateString('en-GB'),
+          time: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase(),
+          rawDate: toLocalYmd(now),
           rawTime: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase()
         });
       }
@@ -342,7 +414,7 @@ export const getConsolidatedAlerts = ({
           timestamp: nowIso,
           date: now.toLocaleDateString('en-GB'),
           time: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase(),
-          rawDate: nowIso.split('T')[0],
+          rawDate: toLocalYmd(now),
           rawTime: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase()
         });
       } else if (numH > 0 && numH <= lowH) {
@@ -361,7 +433,7 @@ export const getConsolidatedAlerts = ({
           timestamp: nowIso,
           date: now.toLocaleDateString('en-GB'),
           time: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase(),
-          rawDate: nowIso.split('T')[0],
+          rawDate: toLocalYmd(now),
           rawTime: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase()
         });
       }

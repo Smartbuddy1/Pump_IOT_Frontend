@@ -206,7 +206,7 @@ const IODashboard = ({ machineId, status, machineDetails }) => {
         const pageWidth = doc.internal.pageSize.width;
         const pageHeight = doc.internal.pageSize.height;
         
-        // Client Logo
+        // Client Logo (only draw if machine has custom client logo; skip fallback Aarya duplicate)
         if (clientImgObj && clientImgObj.base64) {
           const maxWidth = 42;
           const maxHeight = 22;
@@ -218,12 +218,6 @@ const IODashboard = ({ machineId, status, machineDetails }) => {
           }
           const yOffset = 7 + (maxHeight - calcHeight) / 2;
           doc.addImage(clientImgObj.base64, clientImgObj.ext, 14, yOffset, calcWidth, calcHeight);
-        } else {
-          doc.setDrawColor(37, 99, 235);
-          doc.rect(14, 10, 35, 20);
-          doc.setTextColor(100, 100, 100);
-          doc.setFontSize(9);
-          doc.text("Client Logo", 31.5, 21, { align: 'center' });
         }
 
         // SB Logo
@@ -284,7 +278,7 @@ const IODashboard = ({ machineId, status, machineDetails }) => {
           headStyles: { fillColor: [16, 185, 129], textColor: 255, fontStyle: 'bold', halign: 'center' },
           bodyStyles: { halign: 'center' },
           alternateRowStyles: { fillColor: [240, 253, 244] },
-          margin: { bottom: 28 },
+          margin: { bottom: 30 },
           didDrawPage: (data) => {
             // Watermark
             try {
@@ -341,11 +335,6 @@ const IODashboard = ({ machineId, status, machineDetails }) => {
 
         if (clientLogoUrl) {
           clientImgObj = await getBase64FromUrl(clientLogoUrl, clientLogoUrl);
-        } 
-        
-        if (!clientImgObj) {
-          const defaultLeftUrl = window.location.origin + `/logo_left.jpeg`;
-          clientImgObj = await getBase64FromUrl(defaultLeftUrl, defaultLeftUrl);
         }
 
         const sbLogoUrl = window.location.origin + `/logo_new.png`;

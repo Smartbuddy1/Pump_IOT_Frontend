@@ -22,6 +22,8 @@ const Diagnosis = lazy(() => import('./pages/Diagnosis'));
 const PublicFeedback = lazy(() => import('./pages/PublicFeedback'));
 const FeedbackLogs = lazy(() => import('./pages/FeedbackLogs'));
 const LegalPolicy = lazy(() => import('./pages/LegalPolicy'));
+const ScanMachine = lazy(() => import('./pages/ScanMachine'));
+const GenerateManual = lazy(() => import('./pages/GenerateManual'));
 
 // Automatically reset scroll to top on route change to eliminate bottom footer flashes
 const ScrollToTop = () => {
@@ -59,6 +61,7 @@ const LoadingFallback = () => (
 // Protected Route Wrapper
 const ProtectedRoute = ({ children }) => {
   const { user, loading } = useAuth();
+  const location = useLocation();
   
   if (loading) {
     return (
@@ -67,7 +70,12 @@ const ProtectedRoute = ({ children }) => {
       </div>
     );
   }
-  if (!user) return <Navigate to="/login" replace />;
+  if (!user) {
+    const returnTo = location.pathname !== '/' && location.pathname !== '/login'
+      ? `${location.pathname}${location.search || ''}`
+      : undefined;
+    return <Navigate to="/login" state={returnTo ? { from: returnTo } : undefined} replace />;
+  }
   
   return children;
 };
@@ -130,6 +138,9 @@ function AppContent() {
                 <Route path="diagnosis" element={<Diagnosis />} />
                 <Route path="feedbacks" element={<FeedbackLogs />} />
                 <Route path="feedback-logs" element={<FeedbackLogs />} />
+                <Route path="scan" element={<ScanMachine />} />
+                <Route path="machine-scan" element={<ScanMachine />} />
+                <Route path="generate-manual" element={<GenerateManual />} />
               </Route>
               
               {/* Fallback - unauthenticated users go to login */}

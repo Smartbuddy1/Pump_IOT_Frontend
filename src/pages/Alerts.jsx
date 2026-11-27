@@ -1,23 +1,24 @@
 import React, { useState, useEffect } from 'react';
-import { 
-  Bell, 
-  AlertTriangle, 
-  CheckCircle, 
-  Search, 
-  Filter, 
-  Activity, 
-  ShieldAlert, 
-  CheckSquare, 
-  FileText, 
-  Download, 
-  X, 
-  Droplets, 
-  Wind, 
-  Thermometer, 
-  CloudRain, 
-  Waves, 
-  Send, 
-  Check 
+import {
+  Bell,
+  AlertTriangle,
+  CheckCircle,
+  Search,
+  Filter,
+  Activity,
+  ShieldAlert,
+  CheckSquare,
+  FileText,
+  Download,
+  X,
+  Droplets,
+  Wind,
+  Thermometer,
+  CloudRain,
+  Waves,
+  Flame,
+  Send,
+  Check
 } from 'lucide-react';
 import api from '../services/api';
 import { exportToPDF } from '../utils/exportUtils';
@@ -34,10 +35,10 @@ const Alerts = () => {
   const isSuperAdmin = user?.role === 'Super Admin';
   const isOmcAdmin = user?.role === 'OMC Admin' || String(user?.role || '').toLowerCase().includes('omc');
   const isRoUser = !isOmcAdmin && !isSuperAdmin && (
-    user?.role === 'RO Manager' || 
-    user?.role === 'RO User' || 
-    String(user?.role || '').toLowerCase().includes('ro') || 
-    String(user?.role || '').toLowerCase().includes('iocl') || 
+    user?.role === 'RO Manager' ||
+    user?.role === 'RO User' ||
+    String(user?.role || '').toLowerCase().includes('ro') ||
+    String(user?.role || '').toLowerCase().includes('iocl') ||
     String(user?.name || '').toLowerCase().includes('iocl')
   );
   const userOmcId = user?.omcId || user?.omc_id;
@@ -57,7 +58,7 @@ const Alerts = () => {
   const [allRos, setAllRos] = useState([]);
 
   const matchedUserRo = allRos.find(r => String(r.id) === String(user?.roId || user?.ro_id));
-  const currentRoName = isRoUser 
+  const currentRoName = isRoUser
     ? (matchedUserRo?.name || alerts[0]?.roName || alerts[0]?.ro || user?.roName || 'Sanjivani petroleum')
     : null;
 
@@ -104,7 +105,7 @@ const Alerts = () => {
         omcs,
         user
       });
-      
+
       setAlerts(finalAlerts);
     } catch (err) {
       console.error("Error fetching alerts:", err);
@@ -127,22 +128,33 @@ const Alerts = () => {
         setSearchTerm('Water');
       } else if (filterParam.toLowerCase().includes('odour')) {
         setSearchTerm('Odour');
+      } else if (filterParam.toLowerCase().includes('smoke')) {
+        setSearchTerm('Smoke');
       }
     }
 
+    let socketTimer = null;
     const handleSocketAlert = () => {
-      fetchAlerts();
+      if (socketTimer) clearTimeout(socketTimer);
+      socketTimer = setTimeout(() => {
+        fetchAlerts();
+      }, 400);
     };
 
     if (socket) {
       socket.on('new_alert', handleSocketAlert);
+      socket.on('alert_resolved', handleSocketAlert);
+      socket.on('live_data_update', handleSocketAlert);
       socket.on('machine_status_update', handleSocketAlert);
     }
 
     return () => {
       clearInterval(interval);
+      if (socketTimer) clearTimeout(socketTimer);
       if (socket) {
         socket.off('new_alert', handleSocketAlert);
+        socket.off('alert_resolved', handleSocketAlert);
+        socket.off('live_data_update', handleSocketAlert);
         socket.off('machine_status_update', handleSocketAlert);
       }
     };
@@ -222,12 +234,12 @@ const Alerts = () => {
     }
 
     // 4. Check RO Filter
-    const matchesRo = isRoUser || roFilter === 'All' || 
+    const matchesRo = isRoUser || roFilter === 'All' ||
       String(alert.ro || alert.roName || '').toLowerCase() === String(roFilter).toLowerCase() ||
       String(alert.ro_id || alert.roId || '') === String(roFilter);
 
     // 5. Check Machine Filter
-    const matchesMachine = machineFilter === 'All' || 
+    const matchesMachine = machineFilter === 'All' ||
       String(alert.machineId).toLowerCase() === String(machineFilter).toLowerCase() ||
       String(alert.machineName || '').toLowerCase() === String(machineFilter).toLowerCase();
 
@@ -248,7 +260,7 @@ const Alerts = () => {
   const roScopedAlerts = alerts.filter(a => {
     if (isRoUser || roFilter === 'All') return true;
     return String(a.ro || a.roName || '').toLowerCase() === String(roFilter).toLowerCase() ||
-           String(a.ro_id || a.roId || '') === String(roFilter);
+      String(a.ro_id || a.roId || '') === String(roFilter);
   });
   const activeAlerts = roScopedAlerts.filter(a => a.status !== 'Resolved');
   const resolvedAlerts = roScopedAlerts.filter(a => a.status === 'Resolved');
@@ -285,6 +297,8 @@ const Alerts = () => {
         return <CloudRain size={16} color="#0ea5e9" />;
       case 'Odour':
         return <Wind size={16} color="#8b5cf6" />;
+      case 'Smoke':
+        return <Flame size={16} color="#ef4444" />;
       default:
         return <AlertTriangle size={16} color="#f59e0b" />;
     }
@@ -327,11 +341,11 @@ const Alerts = () => {
           sub: cleanTime
         };
       }
-    } catch (e) {}
+    } catch (e) { }
 
-    return { 
-      formatted: dateVal || 'N/A', 
-      sub: timeVal || '10:30 AM' 
+    return {
+      formatted: dateVal || 'N/A',
+      sub: timeVal || '10:30 AM'
     };
   };
 
@@ -372,8 +386,8 @@ const Alerts = () => {
   };
 
   return (
-    <div style={{ padding: '0.5rem 2rem 2rem 2rem', animation: 'fadeIn 0.5s ease-in', maxWidth: '1400px', margin: '0 auto', color: 'var(--text-primary)' }}>
-      
+    <div className="responsive-page" style={{ padding: '0.5rem 2rem 2rem 2rem', animation: 'fadeIn 0.5s ease-in', maxWidth: '1400px', margin: '0 auto', color: 'var(--text-primary)' }}>
+
       {/* Print Specific CSS */}
       <style>{`
         @media screen {
@@ -411,7 +425,7 @@ const Alerts = () => {
       `}</style>
 
       {/* Corporate Print Header with Logos */}
-      <PrintHeader 
+      <PrintHeader
         title="SYSTEM TELEMETRY ALERTS REPORT"
         machineName={machineFilter !== 'All' ? machineFilter : 'All Machines'}
         roName={isRoUser ? currentRoName : (roFilter !== 'All' ? roFilter : 'All ROs')}
@@ -419,21 +433,21 @@ const Alerts = () => {
       />
 
       {/* Header */}
-      <div className="no-print" style={{ marginBottom: '1.5rem', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+      <div className="no-print page-header-row" style={{ marginBottom: '1.5rem', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '1rem' }}>
         <div>
           <h1 style={{ fontSize: '1.875rem', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '0.75rem', color: 'var(--text-primary)', margin: '0 0 0.5rem 0', flexWrap: 'wrap' }}>
             <Bell color="#f59e0b" size={32} />
             {activeTab === 'Active' ? 'Live System Alerts' : 'Alert Logs & History'}
-            <span style={{ 
-              display: 'inline-flex', 
-              alignItems: 'center', 
-              gap: '0.45rem', 
-              fontSize: '0.75rem', 
-              padding: '0.2rem 0.65rem', 
-              borderRadius: '9999px', 
-              background: activeTab === 'Active' ? 'rgba(239, 68, 68, 0.1)' : 'rgba(59, 130, 246, 0.1)', 
-              color: activeTab === 'Active' ? '#ef4444' : '#2563eb', 
-              border: activeTab === 'Active' ? '1px solid rgba(239, 68, 68, 0.25)' : '1px solid rgba(59, 130, 246, 0.25)', 
+            <span style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '0.45rem',
+              fontSize: '0.75rem',
+              padding: '0.2rem 0.65rem',
+              borderRadius: '9999px',
+              background: activeTab === 'Active' ? 'rgba(239, 68, 68, 0.1)' : 'rgba(59, 130, 246, 0.1)',
+              color: activeTab === 'Active' ? '#ef4444' : '#2563eb',
+              border: activeTab === 'Active' ? '1px solid rgba(239, 68, 68, 0.25)' : '1px solid rgba(59, 130, 246, 0.25)',
               fontWeight: '700',
               letterSpacing: '0.05em'
             }}>
@@ -442,14 +456,14 @@ const Alerts = () => {
             </span>
           </h1>
           <p style={{ color: 'var(--text-secondary)', margin: 0 }}>
-            {activeTab === 'Active' 
-              ? 'Active real-time telemetry alerts for Temperature, Humidity, Odour (NH3), and Water Level. Auto-updates every 10 seconds.'
+            {activeTab === 'Active'
+              ? 'Active real-time telemetry alerts for Temperature, Humidity, Odour (NH3), Smoke, and Water Level. Auto-updates every 10 seconds.'
               : 'Complete historical logs of all system alerts with exact trigger dates, timestamps, and resolution statuses.'}
           </p>
         </div>
         <div style={{ display: 'flex', gap: '0.75rem' }}>
-          <button 
-            onClick={handleExportPDF} 
+          <button
+            onClick={handleExportPDF}
             title="Export High-Definition PDF Report with Logos"
             style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.5rem 1rem', background: 'var(--surface-bg)', color: '#ef4444', border: '1px solid #ef4444', borderRadius: '6px', cursor: 'pointer', fontWeight: '500' }}
           >
@@ -459,16 +473,16 @@ const Alerts = () => {
       </div>
 
       {/* Navigation Tabs */}
-      <div className="no-print" style={{ display: 'flex', gap: '2rem', borderBottom: '1px solid var(--border-color)', marginBottom: '1.5rem', paddingBottom: '0.5rem' }}>
-        <div 
+      <div className="no-print responsive-tabs-bar" style={{ display: 'flex', gap: '2rem', borderBottom: '1px solid var(--border-color)', marginBottom: '1.5rem', paddingBottom: '0.5rem' }}>
+        <div
           onClick={() => {
             setActiveTab('Active');
             setActiveFilter('All');
             setStatusFilter('All');
             setCurrentPage(1);
           }}
-          style={{ 
-            display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', 
+          style={{
+            display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer',
             color: activeTab === 'Active' ? '#8b5cf6' : 'var(--text-secondary)',
             fontWeight: activeTab === 'Active' ? '600' : '500',
             borderBottom: activeTab === 'Active' ? '2px solid #8b5cf6' : 'none',
@@ -478,24 +492,24 @@ const Alerts = () => {
         >
           <Bell size={18} />
           Active Alerts
-          <span style={{ 
-            background: activeTab === 'Active' ? 'rgba(139, 92, 246, 0.15)' : 'rgba(0,0,0,0.06)', 
+          <span style={{
+            background: activeTab === 'Active' ? 'rgba(139, 92, 246, 0.15)' : 'rgba(0,0,0,0.06)',
             color: activeTab === 'Active' ? '#8b5cf6' : 'var(--text-secondary)',
-            padding: '2px 8px', borderRadius: '10px', fontSize: '0.75rem', fontWeight: '700' 
+            padding: '2px 8px', borderRadius: '10px', fontSize: '0.75rem', fontWeight: '700'
           }}>
             {totalActiveAlerts}
           </span>
         </div>
 
-        <div 
+        <div
           onClick={() => {
             setActiveTab('Logs');
             setActiveFilter('All');
             setStatusFilter('All');
             setCurrentPage(1);
           }}
-          style={{ 
-            display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', 
+          style={{
+            display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer',
             color: activeTab === 'Logs' ? '#8b5cf6' : 'var(--text-secondary)',
             fontWeight: activeTab === 'Logs' ? '600' : '500',
             borderBottom: activeTab === 'Logs' ? '2px solid #8b5cf6' : 'none',
@@ -505,10 +519,10 @@ const Alerts = () => {
         >
           <FileText size={18} />
           Alert Logs & History
-          <span style={{ 
-            background: activeTab === 'Logs' ? 'rgba(139, 92, 246, 0.15)' : 'rgba(0,0,0,0.06)', 
+          <span style={{
+            background: activeTab === 'Logs' ? 'rgba(139, 92, 246, 0.15)' : 'rgba(0,0,0,0.06)',
             color: activeTab === 'Logs' ? '#8b5cf6' : 'var(--text-secondary)',
-            padding: '2px 8px', borderRadius: '10px', fontSize: '0.75rem', fontWeight: '700' 
+            padding: '2px 8px', borderRadius: '10px', fontSize: '0.75rem', fontWeight: '700'
           }}>
             {roScopedAlerts.length}
           </span>
@@ -517,19 +531,19 @@ const Alerts = () => {
 
       {/* Summary Cards Section */}
       <div className="stat-cards-grid alerts-stats-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 230px), 1fr))', gap: '1.25rem', marginBottom: '2rem' }}>
-        
+
         {/* Card 1: Active Alerts */}
-        <div 
+        <div
           onClick={() => {
             setActiveFilter('All');
             if (activeTab === 'Logs') setStatusFilter('Active');
             setCurrentPage(1);
           }}
-          style={{ 
-            background: (activeFilter === 'All' && statusFilter !== 'Resolved') ? 'rgba(139, 92, 246, 0.08)' : 'var(--surface-bg)', 
-            border: (activeFilter === 'All' && statusFilter !== 'Resolved') ? '2px solid #8b5cf6' : '1px solid var(--border-color)', 
-            borderRadius: '12px', padding: '1.25rem', display: 'flex', alignItems: 'center', gap: '1rem', 
-            boxShadow: (activeFilter === 'All' && statusFilter !== 'Resolved') ? '0 4px 12px rgba(139, 92, 246, 0.15)' : '0 2px 4px rgba(0, 0, 0, 0.04)', 
+          style={{
+            background: (activeFilter === 'All' && statusFilter !== 'Resolved') ? 'rgba(139, 92, 246, 0.08)' : 'var(--surface-bg)',
+            border: (activeFilter === 'All' && statusFilter !== 'Resolved') ? '2px solid #8b5cf6' : '1px solid var(--border-color)',
+            borderRadius: '12px', padding: '1.25rem', display: 'flex', alignItems: 'center', gap: '1rem',
+            boxShadow: (activeFilter === 'All' && statusFilter !== 'Resolved') ? '0 4px 12px rgba(139, 92, 246, 0.15)' : '0 2px 4px rgba(0, 0, 0, 0.04)',
             cursor: 'pointer', transition: 'all 0.2s', userSelect: 'none'
           }}
         >
@@ -546,16 +560,16 @@ const Alerts = () => {
         </div>
 
         {/* Card 2: Low / Warning Alerts */}
-        <div 
+        <div
           onClick={() => {
             setActiveFilter(prev => prev === 'Low' ? 'All' : 'Low');
             setCurrentPage(1);
           }}
-          style={{ 
-            background: activeFilter === 'Low' ? 'rgba(59, 130, 246, 0.08)' : 'var(--surface-bg)', 
-            border: activeFilter === 'Low' ? '2px solid #3b82f6' : '1px solid rgba(59, 130, 246, 0.2)', 
-            borderRadius: '12px', padding: '1.25rem', display: 'flex', alignItems: 'center', gap: '1rem', 
-            boxShadow: activeFilter === 'Low' ? '0 4px 12px rgba(59, 130, 246, 0.15)' : '0 2px 4px rgba(59, 130, 246, 0.04)', 
+          style={{
+            background: activeFilter === 'Low' ? 'rgba(59, 130, 246, 0.08)' : 'var(--surface-bg)',
+            border: activeFilter === 'Low' ? '2px solid #3b82f6' : '1px solid rgba(59, 130, 246, 0.2)',
+            borderRadius: '12px', padding: '1.25rem', display: 'flex', alignItems: 'center', gap: '1rem',
+            boxShadow: activeFilter === 'Low' ? '0 4px 12px rgba(59, 130, 246, 0.15)' : '0 2px 4px rgba(59, 130, 246, 0.04)',
             cursor: 'pointer', transition: 'all 0.2s', userSelect: 'none'
           }}
         >
@@ -572,16 +586,16 @@ const Alerts = () => {
         </div>
 
         {/* Card 3: Danger Alerts */}
-        <div 
+        <div
           onClick={() => {
             setActiveFilter(prev => (prev === 'Danger' || prev === 'High') ? 'All' : 'Danger');
             setCurrentPage(1);
           }}
-          style={{ 
-            background: (activeFilter === 'Danger' || activeFilter === 'High') ? 'rgba(239, 68, 68, 0.08)' : 'var(--surface-bg)', 
-            border: (activeFilter === 'Danger' || activeFilter === 'High') ? '2px solid #ef4444' : '1px solid rgba(239, 68, 68, 0.2)', 
-            borderRadius: '12px', padding: '1.25rem', display: 'flex', alignItems: 'center', gap: '1rem', 
-            boxShadow: (activeFilter === 'Danger' || activeFilter === 'High') ? '0 4px 12px rgba(239, 68, 68, 0.15)' : '0 2px 4px rgba(239, 68, 68, 0.04)', 
+          style={{
+            background: (activeFilter === 'Danger' || activeFilter === 'High') ? 'rgba(239, 68, 68, 0.08)' : 'var(--surface-bg)',
+            border: (activeFilter === 'Danger' || activeFilter === 'High') ? '2px solid #ef4444' : '1px solid rgba(239, 68, 68, 0.2)',
+            borderRadius: '12px', padding: '1.25rem', display: 'flex', alignItems: 'center', gap: '1rem',
+            boxShadow: (activeFilter === 'Danger' || activeFilter === 'High') ? '0 4px 12px rgba(239, 68, 68, 0.15)' : '0 2px 4px rgba(239, 68, 68, 0.04)',
             cursor: 'pointer', transition: 'all 0.2s', userSelect: 'none'
           }}
         >
@@ -598,18 +612,18 @@ const Alerts = () => {
         </div>
 
         {/* Card 4: Resolved Logs */}
-        <div 
+        <div
           onClick={() => {
             setActiveTab('Logs');
             setActiveFilter('All');
             setStatusFilter(prev => prev === 'Resolved' ? 'All' : 'Resolved');
             setCurrentPage(1);
           }}
-          style={{ 
-            background: statusFilter === 'Resolved' ? 'rgba(16, 185, 129, 0.08)' : 'var(--surface-bg)', 
-            border: statusFilter === 'Resolved' ? '2px solid #10b981' : '1px solid rgba(16, 185, 129, 0.25)', 
-            borderRadius: '12px', padding: '1.25rem', display: 'flex', alignItems: 'center', gap: '1rem', 
-            boxShadow: statusFilter === 'Resolved' ? '0 4px 12px rgba(16, 185, 129, 0.15)' : '0 2px 4px rgba(16, 185, 129, 0.04)', 
+          style={{
+            background: statusFilter === 'Resolved' ? 'rgba(16, 185, 129, 0.08)' : 'var(--surface-bg)',
+            border: statusFilter === 'Resolved' ? '2px solid #10b981' : '1px solid rgba(16, 185, 129, 0.25)',
+            borderRadius: '12px', padding: '1.25rem', display: 'flex', alignItems: 'center', gap: '1rem',
+            boxShadow: statusFilter === 'Resolved' ? '0 4px 12px rgba(16, 185, 129, 0.15)' : '0 2px 4px rgba(16, 185, 129, 0.04)',
             cursor: 'pointer', transition: 'all 0.2s', userSelect: 'none'
           }}
         >
@@ -628,25 +642,25 @@ const Alerts = () => {
       </div>
 
       {/* Search and Filters */}
-      <div style={{ display: 'flex', gap: '1rem', marginBottom: '1.5rem', flexWrap: 'wrap' }}>
-        <div style={{ position: 'relative', flex: 1, minWidth: '280px' }}>
+      <div className="filter-bar-responsive" style={{ display: 'flex', gap: '1rem', marginBottom: '1.5rem', flexWrap: 'wrap' }}>
+        <div style={{ position: 'relative', flex: '1 1 240px', minWidth: 0 }}>
           <Search style={{ position: 'absolute', left: '1rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-secondary)' }} size={20} />
-          <input 
-            type="text" 
+          <input
+            type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Search alerts by Machine ID, RO Name, Sensor, or Severity..." 
+            placeholder="Search alerts by Machine ID, RO Name, Sensor, or Severity..."
             autoComplete="off"
-            style={{ 
-              width: '100%', 
-              padding: '0.85rem 2.5rem 0.85rem 3rem', 
-              borderRadius: '0.5rem', 
-              border: '1px solid var(--border-color)', 
-              backgroundColor: 'var(--surface-bg)', 
-              color: 'var(--text-primary)', 
+            style={{
+              width: '100%',
+              padding: '0.85rem 2.5rem 0.85rem 3rem',
+              borderRadius: '0.5rem',
+              border: '1px solid var(--border-color)',
+              backgroundColor: 'var(--surface-bg)',
+              color: 'var(--text-primary)',
               outline: 'none',
               fontSize: '0.9rem'
-            }} 
+            }}
           />
           {searchTerm && (
             <button
@@ -664,20 +678,20 @@ const Alerts = () => {
         </div>
 
         {/* Status Filter */}
-        <select 
-          value={statusFilter} 
+        <select
+          value={statusFilter}
           onChange={(e) => {
             setStatusFilter(e.target.value);
             setCurrentPage(1);
           }}
-          style={{ 
-            padding: '0.85rem 1.25rem', 
-            borderRadius: '0.5rem', 
-            border: '1px solid var(--border-color)', 
-            backgroundColor: 'var(--surface-bg)', 
-            color: 'var(--text-primary)', 
-            outline: 'none', 
-            cursor: 'pointer', 
+          style={{
+            padding: '0.85rem 1.25rem',
+            borderRadius: '0.5rem',
+            border: '1px solid var(--border-color)',
+            backgroundColor: 'var(--surface-bg)',
+            color: 'var(--text-primary)',
+            outline: 'none',
+            cursor: 'pointer',
             minWidth: '150px',
             fontSize: '0.9rem',
             fontWeight: '500'
@@ -690,17 +704,17 @@ const Alerts = () => {
 
         {/* RO Filter */}
         {isRoUser ? (
-          <select 
-            value={currentRoName || roFilter} 
+          <select
+            value={currentRoName || roFilter}
             onChange={(e) => setRoFilter(e.target.value)}
-            style={{ 
-              padding: '0.85rem 1.25rem', 
-              borderRadius: '0.5rem', 
-              border: '1px solid var(--border-color)', 
-              backgroundColor: 'var(--surface-bg)', 
-              color: 'var(--text-primary)', 
-              outline: 'none', 
-              cursor: 'default', 
+            style={{
+              padding: '0.85rem 1.25rem',
+              borderRadius: '0.5rem',
+              border: '1px solid var(--border-color)',
+              backgroundColor: 'var(--surface-bg)',
+              color: 'var(--text-primary)',
+              outline: 'none',
+              cursor: 'default',
               minWidth: '160px',
               fontSize: '0.9rem',
               fontWeight: '600'
@@ -712,17 +726,17 @@ const Alerts = () => {
           </select>
         ) : (
           uniqueRos.length > 0 && (
-            <select 
-              value={roFilter} 
+            <select
+              value={roFilter}
               onChange={(e) => setRoFilter(e.target.value)}
-              style={{ 
-                padding: '0.85rem 1.25rem', 
-                borderRadius: '0.5rem', 
-                border: '1px solid var(--border-color)', 
-                backgroundColor: 'var(--surface-bg)', 
-                color: 'var(--text-primary)', 
-                outline: 'none', 
-                cursor: 'pointer', 
+              style={{
+                padding: '0.85rem 1.25rem',
+                borderRadius: '0.5rem',
+                border: '1px solid var(--border-color)',
+                backgroundColor: 'var(--surface-bg)',
+                color: 'var(--text-primary)',
+                outline: 'none',
+                cursor: 'pointer',
                 minWidth: '150px',
                 fontSize: '0.9rem',
                 fontWeight: '500'
@@ -737,17 +751,17 @@ const Alerts = () => {
         )}
 
         {/* Machine Filter */}
-        <select 
-          value={machineFilter} 
+        <select
+          value={machineFilter}
           onChange={(e) => setMachineFilter(e.target.value)}
-          style={{ 
-            padding: '0.85rem 1.25rem', 
-            borderRadius: '0.5rem', 
-            border: '1px solid var(--border-color)', 
-            backgroundColor: 'var(--surface-bg)', 
-            color: 'var(--text-primary)', 
-            outline: 'none', 
-            cursor: 'pointer', 
+          style={{
+            padding: '0.85rem 1.25rem',
+            borderRadius: '0.5rem',
+            border: '1px solid var(--border-color)',
+            backgroundColor: 'var(--surface-bg)',
+            color: 'var(--text-primary)',
+            outline: 'none',
+            cursor: 'pointer',
             minWidth: '160px',
             fontSize: '0.9rem',
             fontWeight: '500'
@@ -762,6 +776,7 @@ const Alerts = () => {
 
       {/* Alerts Table */}
       <div style={{ background: 'var(--surface-bg)', borderRadius: '12px', border: '1px solid var(--border-color)', overflow: 'hidden' }}>
+        <div className="table-scroll-wrap">
         <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
           <thead>
             <tr style={{ borderBottom: '1px solid var(--border-color)', fontSize: '0.75rem', color: 'var(--text-secondary)', textTransform: 'uppercase', backgroundColor: 'rgba(0,0,0,0.02)' }}>
@@ -778,18 +793,18 @@ const Alerts = () => {
               const dateInfo = formatDateDisplay(alert.rawDate || alert.date || alert.time, alert.rawTime || alert.time);
               const sev = alert.severity || 'Low';
               const sevColor = (sev === 'Danger' || sev === 'Critical' || sev === 'High') ? '#ef4444' :
-                               (sev === 'Medium' || sev === 'Warning') ? '#f59e0b' : '#3b82f6';
+                (sev === 'Medium' || sev === 'Warning') ? '#f59e0b' : '#3b82f6';
               const displayMac = (!isNaN(Number(alert.machineId))
                 ? (allMachines.find(m => String(m.id) === String(alert.machineId) || String(m.db_id) === String(alert.machineId))?.name || alert.machineName || alert.machineId)
                 : (alert.machineName || alert.machineId));
               const isResolved = alert.status === 'Resolved';
               return (
-                <tr 
-                  key={idx} 
-                  style={{ 
-                    borderBottom: '1px solid var(--border-color)', 
-                    transition: 'background 0.2s', 
-                    backgroundColor: !isResolved ? (alert.severity === 'Danger' || alert.severity === 'High' || alert.severity === 'Critical' ? 'rgba(239, 68, 68, 0.04)' : alert.severity === 'Low' || alert.severity === 'Info' ? 'rgba(59, 130, 246, 0.04)' : 'transparent') : 'transparent' 
+                <tr
+                  key={idx}
+                  style={{
+                    borderBottom: '1px solid var(--border-color)',
+                    transition: 'background 0.2s',
+                    backgroundColor: !isResolved ? (alert.severity === 'Danger' || alert.severity === 'High' || alert.severity === 'Critical' ? 'rgba(239, 68, 68, 0.04)' : alert.severity === 'Low' || alert.severity === 'Info' ? 'rgba(59, 130, 246, 0.04)' : 'transparent') : 'transparent'
                   }}
                 >
                   <td style={{ padding: '1.25rem 1.5rem', fontWeight: 'bold', color: '#8b5cf6' }}>{displayMac}</td>
@@ -840,13 +855,13 @@ const Alerts = () => {
                     )}
                   </td>
                   <td style={{ padding: '1.25rem 1.5rem', textAlign: 'center' }}>
-                    <span style={{ 
-                      padding: '0.25rem 0.65rem', 
-                      borderRadius: '999px', 
-                      background: `${sevColor}18`, 
+                    <span style={{
+                      padding: '0.25rem 0.65rem',
+                      borderRadius: '999px',
+                      background: `${sevColor}18`,
                       color: sevColor,
                       border: `1px solid ${sevColor}33`,
-                      fontWeight: '700', 
+                      fontWeight: '700',
                       fontSize: '0.75rem',
                       display: 'inline-block'
                     }}>
@@ -864,8 +879,8 @@ const Alerts = () => {
             }) : (
               <tr>
                 <td colSpan="6" style={{ padding: '3rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
-                  {activeFilter === 'Neutral' 
-                    ? 'No Alerts — Neutral operating range is normal & safe (Alerts trigger only for Low and Danger).' 
+                  {activeFilter === 'Neutral'
+                    ? 'No Alerts — Neutral operating range is normal & safe (Alerts trigger only for Low and Danger).'
                     : (searchTerm ? `No Alerts found matching "${searchTerm}"` : (activeTab === 'Logs' ? 'No alert logs recorded yet' : 'No active alerts found'))}
                 </td>
               </tr>
@@ -893,11 +908,12 @@ const Alerts = () => {
             }) : null}
           </tbody>
         </table>
-        
+        </div>
+
         {/* Pagination Controls */}
-        <div className="no-print" style={{ padding: '1rem 1.5rem', display: 'flex', justifyContent: 'center', alignItems: 'center', borderTop: '1px solid var(--border-color)', backgroundColor: 'rgba(0,0,0,0.01)' }}>
+        <div className="no-print responsive-pagination" style={{ padding: '1rem 1.5rem', display: 'flex', justifyContent: 'center', alignItems: 'center', borderTop: '1px solid var(--border-color)', backgroundColor: 'rgba(0,0,0,0.01)' }}>
           <div style={{ display: 'flex', gap: '0.5rem' }}>
-            <button 
+            <button
               onClick={() => setCurrentPage(prev => Math.max(prev - 1, 1))}
               disabled={currentPage === 1}
               style={{ padding: '0.5rem 1rem', border: '1px solid var(--border-color)', borderRadius: '6px', background: currentPage === 1 ? 'var(--border-color)' : 'var(--surface-bg)', cursor: currentPage === 1 ? 'not-allowed' : 'pointer', color: 'var(--text-primary)', fontWeight: '500' }}
@@ -907,7 +923,7 @@ const Alerts = () => {
             <div style={{ display: 'flex', alignItems: 'center', padding: '0 0.5rem', fontWeight: '600', color: 'var(--text-primary)' }}>
               {currentPage} / {Math.max(totalPages, 1)}
             </div>
-            <button 
+            <button
               onClick={() => setCurrentPage(prev => Math.min(prev + 1, totalPages))}
               disabled={currentPage === totalPages || totalPages === 0}
               style={{ padding: '0.5rem 1rem', border: '1px solid var(--border-color)', borderRadius: '6px', background: currentPage === totalPages || totalPages === 0 ? 'var(--border-color)' : 'var(--surface-bg)', cursor: currentPage === totalPages || totalPages === 0 ? 'not-allowed' : 'pointer', color: 'var(--text-primary)', fontWeight: '500' }}

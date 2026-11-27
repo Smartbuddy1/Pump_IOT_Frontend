@@ -44,11 +44,11 @@ export const notifyDataUpdated = (resource, method, data = {}) => {
 };
 
 export const defaultMachines = [
-  { id: 1, db_id: 1, name: 'SBP2T903', ro_id: 1, type: 'Dispenser', status: 'Inactive', health_score: 85, live_temp: '45', live_water: 'Normal', live_humidity: '55', live_odour: '30', live_nh3: '17', live_h2s: '11', visits: 0, tempLimitLow: '20', tempLimitMedium: '30', tempLimitDanger: '41', humidityLimitLow: '35', humidityLimitMedium: '70', humidityLimitDanger: '76', waterLevelTrigger: 'Disabled', odourLimitLow: '40', odourLimitMedium: '60', odourLimitDanger: '71', nh3LimitLow: '25', nh3LimitDanger: '50', h2sLimitLow: '10', h2sLimitDanger: '20', created_at: new Date().toISOString() },
-  { id: 2, db_id: 2, name: 'SBP2T902', ro_id: 1, type: 'Dispenser', status: 'Inactive', health_score: 82, live_temp: '28', live_water: 'Low', live_humidity: '50', live_odour: '35', live_nh3: '19', live_h2s: '12', visits: 0, tempLimitLow: '20', tempLimitMedium: '30', tempLimitDanger: '41', humidityLimitLow: '35', humidityLimitMedium: '70', humidityLimitDanger: '76', waterLevelTrigger: 'Low', odourLimitLow: '40', odourLimitMedium: '60', odourLimitDanger: '71', nh3LimitLow: '25', nh3LimitDanger: '50', h2sLimitLow: '10', h2sLimitDanger: '20', created_at: new Date().toISOString() },
-  { id: 3, db_id: 3, name: 'SBP2T901', ro_id: 1, type: 'Dispenser', status: 'Inactive', health_score: 79, live_temp: '32', live_water: 'Low', live_humidity: '52', live_odour: '78', live_nh3: '43', live_h2s: '27', visits: 0, tempLimitLow: '20', tempLimitMedium: '30', tempLimitDanger: '41', humidityLimitLow: '35', humidityLimitMedium: '70', humidityLimitDanger: '76', waterLevelTrigger: 'Low', odourLimitLow: '40', odourLimitMedium: '60', odourLimitDanger: '71', nh3LimitLow: '25', nh3LimitDanger: '50', h2sLimitLow: '10', h2sLimitDanger: '20', created_at: new Date().toISOString() },
-  { id: 4, db_id: 4, name: 'SBP2T201', ro_id: 4, type: 'Dispenser', status: 'Inactive', health_score: 91, live_temp: '18', live_water: 'Normal', live_humidity: '30', live_odour: '52', live_nh3: '29', live_h2s: '18', visits: 0, tempLimitLow: '20', tempLimitMedium: '30', tempLimitDanger: '41', humidityLimitLow: '35', humidityLimitMedium: '70', humidityLimitDanger: '76', waterLevelTrigger: 'Low', odourLimitLow: '40', odourLimitMedium: '60', odourLimitDanger: '71', nh3LimitLow: '25', nh3LimitDanger: '50', h2sLimitLow: '10', h2sLimitDanger: '20', created_at: new Date().toISOString() },
-  { id: 5, db_id: 5, name: 'SBP2T202', ro_id: 4, type: 'Dispenser', status: 'Inactive', health_score: 96, live_temp: '27', live_water: 'Normal', live_humidity: '50', live_odour: '30', live_nh3: '17', live_h2s: '11', visits: 0, tempLimitLow: '20', tempLimitMedium: '30', tempLimitDanger: '41', humidityLimitLow: '35', humidityLimitMedium: '70', humidityLimitDanger: '76', waterLevelTrigger: 'Low', odourLimitLow: '40', odourLimitMedium: '60', odourLimitDanger: '71', nh3LimitLow: '25', nh3LimitDanger: '50', h2sLimitLow: '10', h2sLimitDanger: '20', created_at: new Date().toISOString() }
+  { id: 1, db_id: 1, name: 'SBP2T903', ro_id: 1, type: 'Dispenser', status: 'Inactive', health_score: 85, live_temp: '45', live_water: 'Normal', live_humidity: '55', live_odour: '30', live_nh3: '17', live_h2s: '11', live_smoke: '20', visits: 0, tempLimitLow: '20', tempLimitMedium: '30', tempLimitDanger: '41', humidityLimitLow: '35', humidityLimitMedium: '70', humidityLimitDanger: '76', waterLevelTrigger: 'Disabled', odourLimitLow: '40', odourLimitMedium: '60', odourLimitDanger: '71', nh3LimitLow: '25', nh3LimitDanger: '50', h2sLimitLow: '10', h2sLimitDanger: '20', smokeLimitLow: '100', smokeLimitDanger: '300', created_at: new Date().toISOString() },
+  { id: 2, db_id: 2, name: 'SBP2T902', ro_id: 1, type: 'Dispenser', status: 'Inactive', health_score: 82, live_temp: '28', live_water: 'Low', live_humidity: '50', live_odour: '35', live_nh3: '19', live_h2s: '12', live_smoke: '35', visits: 0, tempLimitLow: '20', tempLimitMedium: '30', tempLimitDanger: '41', humidityLimitLow: '35', humidityLimitMedium: '70', humidityLimitDanger: '76', waterLevelTrigger: 'Low', odourLimitLow: '40', odourLimitMedium: '60', odourLimitDanger: '71', nh3LimitLow: '25', nh3LimitDanger: '50', h2sLimitLow: '10', h2sLimitDanger: '20', smokeLimitLow: '100', smokeLimitDanger: '300', created_at: new Date().toISOString() },
+  { id: 3, db_id: 3, name: 'SBP2T901', ro_id: 1, type: 'Dispenser', status: 'Inactive', health_score: 79, live_temp: '32', live_water: 'Low', live_humidity: '52', live_odour: '78', live_nh3: '43', live_h2s: '27', live_smoke: '340', visits: 0, tempLimitLow: '20', tempLimitMedium: '30', tempLimitDanger: '41', humidityLimitLow: '35', humidityLimitMedium: '70', humidityLimitDanger: '76', waterLevelTrigger: 'Low', odourLimitLow: '40', odourLimitMedium: '60', odourLimitDanger: '71', nh3LimitLow: '25', nh3LimitDanger: '50', h2sLimitLow: '10', h2sLimitDanger: '20', smokeLimitLow: '100', smokeLimitDanger: '300', created_at: new Date().toISOString() },
+  { id: 4, db_id: 4, name: 'SBP2T201', ro_id: 4, type: 'Dispenser', status: 'Inactive', health_score: 91, live_temp: '18', live_water: 'Normal', live_humidity: '30', live_odour: '52', live_nh3: '29', live_h2s: '18', live_smoke: '15', visits: 0, tempLimitLow: '20', tempLimitMedium: '30', tempLimitDanger: '41', humidityLimitLow: '35', humidityLimitMedium: '70', humidityLimitDanger: '76', waterLevelTrigger: 'Low', odourLimitLow: '40', odourLimitMedium: '60', odourLimitDanger: '71', nh3LimitLow: '25', nh3LimitDanger: '50', h2sLimitLow: '10', h2sLimitDanger: '20', smokeLimitLow: '100', smokeLimitDanger: '300', created_at: new Date().toISOString() },
+  { id: 5, db_id: 5, name: 'SBP2T202', ro_id: 4, type: 'Dispenser', status: 'Inactive', health_score: 96, live_temp: '27', live_water: 'Normal', live_humidity: '50', live_odour: '30', live_nh3: '17', live_h2s: '11', live_smoke: '10', visits: 0, tempLimitLow: '20', tempLimitMedium: '30', tempLimitDanger: '41', humidityLimitLow: '35', humidityLimitMedium: '70', humidityLimitDanger: '76', waterLevelTrigger: 'Low', odourLimitLow: '40', odourLimitMedium: '60', odourLimitDanger: '71', nh3LimitLow: '25', nh3LimitDanger: '50', h2sLimitLow: '10', h2sLimitDanger: '20', smokeLimitLow: '100', smokeLimitDanger: '300', created_at: new Date().toISOString() }
 ];
 
 export const defaultAlerts = [
@@ -57,7 +57,8 @@ export const defaultAlerts = [
   { id: 3, machine_id: 'SBP2T901', machineName: 'SBP2T901', ro_id: 1, type: 'Odour', severity: 'Danger', message: 'Dangerous Odour level detected (78 PPM >= 71 limit - Immediate cleaning required)', timestamp: new Date(Date.now() - 1000 * 60 * 45).toISOString(), status: 'Open' },
   { id: 4, machine_id: 'SBP2T901', machineName: 'SBP2T901', ro_id: 1, type: 'Water', severity: 'Low', message: 'Water Level Low - Refill required', timestamp: new Date(Date.now() - 1000 * 60 * 60).toISOString(), status: 'Open' },
   { id: 5, machine_id: 'SBP2T201', machineName: 'SBP2T201', ro_id: 4, type: 'Temperature', severity: 'Low', message: 'Low Temperature alert (18°C <= 20°C limit)', timestamp: new Date(Date.now() - 1000 * 60 * 90).toISOString(), status: 'Open' },
-  { id: 6, machine_id: 'SBP2T201', machineName: 'SBP2T201', ro_id: 4, type: 'Humidity', severity: 'Low', message: 'Low Humidity detected (30% <= 35% limit)', timestamp: new Date(Date.now() - 1000 * 60 * 120).toISOString(), status: 'Open' }
+  { id: 6, machine_id: 'SBP2T201', machineName: 'SBP2T201', ro_id: 4, type: 'Humidity', severity: 'Low', message: 'Low Humidity detected (30% <= 35% limit)', timestamp: new Date(Date.now() - 1000 * 60 * 120).toISOString(), status: 'Open' },
+  { id: 7, machine_id: 'SBP2T901', machineName: 'SBP2T901', ro_id: 1, type: 'Smoke', severity: 'Danger', message: 'Dangerous Smoke detected (340 PPM >= 300 PPM limit)', timestamp: new Date(Date.now() - 1000 * 60 * 10).toISOString(), status: 'Open' }
 ];
 
 export const sanitizeMachinesList = (machines = []) => {
@@ -109,6 +110,9 @@ export const sanitizeMachinesList = (machines = []) => {
     const h2sLow = String(m.h2sLimitLow ?? m.h2s_limit_low ?? '10');
     const h2sDanger = String(m.h2sLimitDanger ?? m.h2s_limit_danger ?? '20');
 
+    const smokeLow = String(m.smokeLimitLow ?? m.smoke_limit_low ?? '100');
+    const smokeDanger = String(m.smokeLimitDanger ?? m.smoke_limit_danger ?? '300');
+
     const waterTrigger = String(m.waterLevelTrigger ?? m.water_level_trigger ?? m.waterLimitLow ?? 'Low');
 
     // Telemetry mapping: preserve any user-saved or hardware-reported telemetry
@@ -118,6 +122,7 @@ export const sanitizeMachinesList = (machines = []) => {
     let cleanSavedOdour = m.live_odour ?? m.liveOdour;
     let cleanSavedNh3 = m.live_nh3 ?? m.liveNh3;
     let cleanSavedH2s = m.live_h2s ?? m.liveH2s;
+    let cleanSavedSmoke = m.live_smoke ?? m.liveSmoke;
 
     let newTemp = cleanSavedTemp ? String(cleanSavedTemp).replace(/[^0-9.-]/g, '') : '';
     let newHumidity = cleanSavedHumidity ? String(cleanSavedHumidity).replace(/[^0-9.-]/g, '') : '';
@@ -125,6 +130,7 @@ export const sanitizeMachinesList = (machines = []) => {
     let newOdour = cleanSavedOdour ? String(cleanSavedOdour).replace(/[^0-9.-]/g, '') : '';
     let newNh3 = cleanSavedNh3 ? String(cleanSavedNh3).replace(/[^0-9.-]/g, '') : '';
     let newH2s = cleanSavedH2s ? String(cleanSavedH2s).replace(/[^0-9.-]/g, '') : '';
+    let newSmoke = cleanSavedSmoke ? String(cleanSavedSmoke).replace(/[^0-9.-]/g, '') : '';
 
     // Preserve genuine telemetry; only provide fallbacks if missing
     if (!newTemp && mNameStr.includes('903')) newTemp = '45';
@@ -139,6 +145,7 @@ export const sanitizeMachinesList = (machines = []) => {
     if (!newH2s && newOdour) newH2s = String(Math.round(parseFloat(newOdour) * 0.35));
     if (!newNh3) newNh3 = '17';
     if (!newH2s) newH2s = '11';
+    if (!newSmoke) newSmoke = mNameStr.includes('901') ? '340' : '20';
 
     // Ensure valid RO
     let roId = Number(m.ro_id || m.roId);
@@ -188,6 +195,8 @@ export const sanitizeMachinesList = (machines = []) => {
       liveNh3: `${newNh3} PPM`,
       live_h2s: newH2s,
       liveH2s: `${newH2s} PPM`,
+      live_smoke: newSmoke,
+      liveSmoke: `${newSmoke} PPM`,
       tempLimitLow: tempLow,
       tempLimitMedium: tempMedium,
       tempLimitDanger: tempDanger,
@@ -201,6 +210,8 @@ export const sanitizeMachinesList = (machines = []) => {
       nh3LimitDanger: nh3Danger,
       h2sLimitLow: h2sLow,
       h2sLimitDanger: h2sDanger,
+      smokeLimitLow: smokeLow,
+      smokeLimitDanger: smokeDanger,
       waterLevelTrigger: waterTrigger,
       waterLimitLow: waterTrigger,
       install_date: m.install_date || m.installDate || (m.created_at ? String(m.created_at).split('T')[0] : new Date().toISOString().split('T')[0]),

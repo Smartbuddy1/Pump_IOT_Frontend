@@ -1,18 +1,19 @@
 import React, { useState, useEffect, useMemo, Component } from 'react';
-import { 
-  Activity, 
-  Radio, 
-  Thermometer, 
-  Droplets, 
-  Wind, 
-  CloudRain, 
-  Waves, 
-  Search, 
-  Download, 
-  RefreshCw, 
-  Cpu, 
-  CheckCircle2, 
-  Clock, 
+import {
+  Activity,
+  Radio,
+  Thermometer,
+  Droplets,
+  Wind,
+  CloudRain,
+  Waves,
+  Flame,
+  Search,
+  Download,
+  RefreshCw,
+  Cpu,
+  CheckCircle2,
+  Clock,
   Calendar,
   Sparkles,
   FileSpreadsheet,
@@ -49,8 +50,8 @@ class SafeViewBoundary extends Component {
           <AlertCircle size={40} color="#ef4444" style={{ marginBottom: '1rem' }} />
           <h2 style={{ fontSize: '1.25rem', fontWeight: 'bold', color: '#ef4444' }}>Unable to display readings</h2>
           <p style={{ color: 'var(--text-secondary)' }}>A temporary rendering error occurred. Please refresh the page.</p>
-          <button 
-            onClick={() => window.location.reload()} 
+          <button
+            onClick={() => window.location.reload()}
             style={{ marginTop: '1rem', padding: '0.6rem 1.2rem', backgroundColor: '#10b981', color: 'white', border: 'none', borderRadius: '8px', cursor: 'pointer', fontWeight: '600' }}
           >
             Refresh Readings
@@ -68,7 +69,7 @@ const ReadingsContent = () => {
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedMachine, setSelectedMachine] = useState('All');
-  
+
   // Robust Pagination States
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(25);
@@ -117,7 +118,7 @@ const ReadingsContent = () => {
     const handleNewTelemetry = (data) => {
       if (!data || !data.machineId) return;
 
-      const dedupeKey = `${data.machineId}_${data.temperature}_${data.humidity}_${data.odour}_${data.nh3}_${data.h2s}`;
+      const dedupeKey = `${data.machineId}_${data.temperature}_${data.humidity}_${data.odour}_${data.nh3}_${data.h2s}_${data.smoke ?? 0}`;
       if (dedupeKey === lastKey) return;
       lastKey = dedupeKey;
       setTimeout(() => { if (lastKey === dedupeKey) lastKey = ''; }, 3000);
@@ -138,6 +139,9 @@ const ReadingsContent = () => {
       const parsedH2s = parseFloat(String(data.h2s ?? '').replace(/[^0-9.-]/g, ''));
       const cleanH2s = !isNaN(parsedH2s) ? parsedH2s : 0;
 
+      const parsedSmoke = parseFloat(String(data.smoke ?? data.smoke_level ?? '').replace(/[^0-9.-]/g, ''));
+      const cleanSmoke = !isNaN(parsedSmoke) ? parsedSmoke : 0;
+
       const newEntry = {
         id: newId,
         machineId: String(data.machineId || 'SBE20001'),
@@ -146,6 +150,7 @@ const ReadingsContent = () => {
         vocGas: cleanVoc,
         nh3: cleanNh3,
         h2s: cleanH2s,
+        smoke: cleanSmoke,
         water: (data.water === 1 || data.water === '1' || String(data.water).toLowerCase() === 'normal') ? 'Normal' : (data.water === 0 || data.water === '0' || String(data.water).toLowerCase() === 'low' ? 'Low' : (data.water || 'Normal')),
         timestamp: data.timestamp || new Date().toISOString(),
         isLiveStream: true
@@ -244,7 +249,8 @@ const ReadingsContent = () => {
         const v = String(r.vocGas ?? '');
         const n = String(r.nh3 ?? '');
         const s = String(r.h2s ?? '');
-        return m.includes(q) || t.includes(q) || h.includes(q) || v.includes(q) || n.includes(q) || s.includes(q);
+        const sm = String(r.smoke ?? '');
+        return m.includes(q) || t.includes(q) || h.includes(q) || v.includes(q) || n.includes(q) || s.includes(q) || sm.includes(q);
       }
       return true;
     });
@@ -283,15 +289,16 @@ const ReadingsContent = () => {
     }
   };
 
-  // Safe Latest reading for KPI cards
-  const latest = (readings && readings.length > 0) ? readings[0] : {
-    machineId: 'SBE20001',
-    temp: 31,
-    humidity: 61,
-    vocGas: 1153,
-    nh3: 614,
-    h2s: 1266,
-    timestamp: new Date().toISOString()
+  // Safe Latest reading for KPI cards (strictly respects current filter/machine without fake fallback values)
+  const latest = (filteredReadings && filteredReadings.length > 0) ? filteredReadings[0] : {
+    machineId: selectedMachine !== 'All' ? selectedMachine : 'No Active Telemetry',
+    temp: 0,
+    humidity: 0,
+    vocGas: 0,
+    nh3: 0,
+    h2s: 0,
+    smoke: 0,
+    timestamp: null
   };
 
   // Format date helper with robust fallback
@@ -313,10 +320,10 @@ const ReadingsContent = () => {
   const paginationRange = useMemo(() => {
     const range = [];
     const maxVisibleButtons = 5;
-    
+
     let startPage = Math.max(1, currentPage - 2);
     let endPage = Math.min(totalPages, startPage + maxVisibleButtons - 1);
-    
+
     if (endPage - startPage < maxVisibleButtons - 1) {
       startPage = Math.max(1, endPage - maxVisibleButtons + 1);
     }
@@ -353,7 +360,7 @@ const ReadingsContent = () => {
       : (filteredReadings[0]?.machineId || 'SBE20001');
 
     // MACHINE ID is displayed prominently in header instead of repeating on each row
-    const columns = ['#', 'TIMESTAMP', 'TEMP (°C)', 'HUMIDITY (%)', 'VOC GAS (PPM)', 'NH3 (PPM)', 'H2S (PPM)', 'WATER LEVEL'];
+    const columns = ['#', 'TIMESTAMP', 'TEMP (°C)', 'HUMIDITY (%)', 'VOC GAS (PPM)', 'NH3 (PPM)', 'H2S (PPM)', 'SMOKE (PPM)', 'WATER LEVEL'];
     const rows = filteredReadings.map((r, i) => {
       const dt = formatDate(r.timestamp);
       return [
@@ -364,6 +371,7 @@ const ReadingsContent = () => {
         `${r.vocGas ?? '-'} PPM`,
         `${r.nh3 ?? '-'} PPM`,
         `${r.h2s ?? '-'} PPM`,
+        `${r.smoke ?? 0} PPM`,
         getWaterLabel(r.water)
       ];
     });
@@ -386,10 +394,10 @@ const ReadingsContent = () => {
       alert('No readings available to export.');
       return;
     }
-    const headers = ['Index,Timestamp,MachineID,Temperature_C,Humidity_Percent,VOC_Gas_PPM,NH3_PPM,H2S_PPM,Water_Level'];
+    const headers = ['Index,Timestamp,MachineID,Temperature_C,Humidity_Percent,VOC_Gas_PPM,NH3_PPM,H2S_PPM,Smoke_PPM,Water_Level'];
     const csvRows = filteredReadings.map((r, i) => {
       const dt = formatDate(r.timestamp);
-      return `${i + 1},"${dt.date} ${dt.time}",${r.machineId || 'SBE20001'},${r.temp ?? ''},${r.humidity ?? ''},${r.vocGas ?? ''},${r.nh3 ?? ''},${r.h2s ?? ''},${getWaterLabel(r.water)}`;
+      return `${i + 1},"${dt.date} ${dt.time}",${r.machineId || 'SBE20001'},${r.temp ?? ''},${r.humidity ?? ''},${r.vocGas ?? ''},${r.nh3 ?? ''},${r.h2s ?? ''},${r.smoke ?? 0},${getWaterLabel(r.water)}`;
     });
     const blob = new Blob([[headers, ...csvRows].join('\n')], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -401,7 +409,7 @@ const ReadingsContent = () => {
   };
 
   return (
-    <div style={{ padding: '0.5rem 2rem 2.5rem 2rem', animation: 'fadeIn 0.3s ease-in', maxWidth: '1400px', margin: '0 auto', color: 'var(--text-primary)' }}>
+    <div className="responsive-page" style={{ padding: '0.5rem 2rem 2.5rem 2rem', animation: 'fadeIn 0.3s ease-in', maxWidth: '1400px', margin: '0 auto', color: 'var(--text-primary)' }}>
       {/* Live Pulse & Flash CSS */}
       <style>{`
         @keyframes greenPulse {
@@ -431,7 +439,7 @@ const ReadingsContent = () => {
       <PrintHeader title="PCB LIVE TELEMETRY & 2-DAY SENSOR READINGS REPORT" />
 
       {/* Top Banner with Vibrant Green Theme */}
-      <div className="no-print" style={{ 
+      <div className="no-print" style={{
         background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.12) 0%, rgba(5, 150, 105, 0.05) 100%)',
         border: '1.5px solid rgba(16, 185, 129, 0.35)',
         borderRadius: '16px',
@@ -446,24 +454,24 @@ const ReadingsContent = () => {
       }}>
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-            <div style={{ 
-              background: '#10b981', 
-              color: 'white', 
-              borderRadius: '10px', 
-              padding: '0.5rem', 
-              display: 'flex', 
-              alignItems: 'center', 
+            <div style={{
+              background: '#10b981',
+              color: 'white',
+              borderRadius: '10px',
+              padding: '0.5rem',
+              display: 'flex',
+              alignItems: 'center',
               justifyContent: 'center',
               boxShadow: '0 4px 12px rgba(16, 185, 129, 0.35)'
             }}>
               <Radio size={24} />
             </div>
             {/* Green Heading requested by user */}
-            <h1 style={{ 
-              fontSize: '1.75rem', 
-              fontWeight: '800', 
-              margin: 0, 
-              color: '#059669', 
+            <h1 style={{
+              fontSize: '1.75rem',
+              fontWeight: '800',
+              margin: 0,
+              color: '#059669',
               letterSpacing: '-0.02em',
               display: 'flex',
               alignItems: 'center',
@@ -476,9 +484,9 @@ const ReadingsContent = () => {
         </div>
 
         {/* Live Packet Sync Counter */}
-        <div style={{ 
-          display: 'flex', 
-          alignItems: 'center', 
+        <div style={{
+          display: 'flex',
+          alignItems: 'center',
           gap: '1rem',
           background: 'var(--surface-bg)',
           padding: '0.75rem 1.25rem',
@@ -509,6 +517,8 @@ const ReadingsContent = () => {
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: '0.75rem',
           boxShadow: '0 4px 14px rgba(16, 185, 129, 0.4)',
           animation: 'fadeIn 0.3s'
         }}>
@@ -538,11 +548,11 @@ const ReadingsContent = () => {
       )}
 
       {/* Top Metric Cards - Live Values */}
-      <div className="no-print stat-cards-grid" style={{ 
-        display: 'grid', 
-        gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 180px), 1fr))', 
-        gap: '1rem', 
-        marginBottom: '1.5rem' 
+      <div className="no-print stat-cards-grid" style={{
+        display: 'grid',
+        gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 180px), 1fr))',
+        gap: '1rem',
+        marginBottom: '1.5rem'
       }}>
         {/* Machine ID */}
         <div style={{ background: 'var(--surface-bg)', padding: '1.1rem 1.25rem', borderRadius: '12px', border: '1px solid var(--border-color)', boxShadow: '0 2px 8px rgba(0,0,0,0.04)' }}>
@@ -550,8 +560,10 @@ const ReadingsContent = () => {
             <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', fontWeight: '600' }}>Active PCB Device</span>
             <Cpu size={18} color="#8b5cf6" />
           </div>
-          <div style={{ fontSize: '1.35rem', fontWeight: '800', color: 'var(--text-primary)' }}>{latest.machineId || 'SBE20001'}</div>
-          <span style={{ fontSize: '0.72rem', color: '#10b981', fontWeight: '700' }}>● Connected & Active</span>
+          <div style={{ fontSize: '1.35rem', fontWeight: '800', color: 'var(--text-primary)' }}>{latest.machineId || 'No Active Telemetry'}</div>
+          <span style={{ fontSize: '0.72rem', color: filteredReadings.length > 0 ? '#10b981' : '#94a3b8', fontWeight: '700' }}>
+            {filteredReadings.length > 0 ? '● Connected & Active' : '● Inactive / No Telemetry Today'}
+          </span>
         </div>
 
         {/* Temp */}
@@ -603,15 +615,27 @@ const ReadingsContent = () => {
           <div style={{ fontSize: '1.35rem', fontWeight: '800', color: '#7c3aed' }}>{latest.h2s} <span style={{ fontSize: '0.85rem' }}>PPM</span></div>
           <span style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>Hydrogen Sulfide</span>
         </div>
+
+        {/* Smoke Sensor */}
+        <div style={{ background: 'var(--surface-bg)', padding: '1.1rem 1.25rem', borderRadius: '12px', border: '1px solid rgba(239, 68, 68, 0.3)', boxShadow: '0 2px 8px rgba(0,0,0,0.04)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
+            <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', fontWeight: '600' }}>Live Smoke</span>
+            <Flame size={18} color="#ef4444" />
+          </div>
+          <div style={{ fontSize: '1.35rem', fontWeight: '800', color: (Number(latest.smoke ?? 0) >= 300) ? '#dc2626' : '#ea580c' }}>{latest.smoke ?? 0} <span style={{ fontSize: '0.85rem' }}>PPM</span></div>
+          <span style={{ fontSize: '0.72rem', color: (Number(latest.smoke ?? 0) >= 300) ? '#ef4444' : 'var(--text-secondary)', fontWeight: (Number(latest.smoke ?? 0) >= 300) ? '700' : '400' }}>
+            {(Number(latest.smoke ?? 0) >= 300) ? 'Smoke Alert' : 'Smoke Particulate'}
+          </span>
+        </div>
       </div>
 
       {/* Action / Filter Bar */}
-      <div className="no-print" style={{ 
-        display: 'flex', 
-        justifyContent: 'space-between', 
-        alignItems: 'center', 
-        flexWrap: 'wrap', 
-        gap: '1rem', 
+      <div className="no-print filter-bar-responsive" style={{
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        flexWrap: 'wrap',
+        gap: '1rem',
         marginBottom: '1.25rem',
         padding: '1rem 1.25rem',
         background: 'var(--surface-bg)',
@@ -619,10 +643,10 @@ const ReadingsContent = () => {
         border: '1px solid var(--border-color)'
       }}>
         {/* Left Filters */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', flexWrap: 'wrap', flex: 1, minWidth: '280px' }}>
-          <div style={{ position: 'relative', flex: 1, minWidth: '200px' }}>
+        <div className="filter-bar-responsive" style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', flexWrap: 'wrap', flex: '1 1 260px', minWidth: 0 }}>
+          <div style={{ position: 'relative', flex: '1 1 180px', minWidth: 0 }}>
             <Search size={18} style={{ position: 'absolute', left: '0.75rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-secondary)' }} />
-            <input 
+            <input
               type="text"
               placeholder="Search by Machine, Temp, Gas..."
               value={searchTerm}
@@ -717,7 +741,7 @@ const ReadingsContent = () => {
         </div>
 
         {/* Right Buttons */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+        <div className="page-header-actions" style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
           <button
             onClick={fetchReadings}
             disabled={loading}
@@ -792,12 +816,12 @@ const ReadingsContent = () => {
         overflow: 'hidden',
         boxShadow: '0 4px 20px rgba(0,0,0,0.06)'
       }}>
-        <div style={{ overflowX: 'auto' }}>
+        <div className="table-scroll-wrap">
           <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.9rem' }}>
             <thead>
-              <tr style={{ 
-                background: 'linear-gradient(180deg, rgba(16, 185, 129, 0.1) 0%, rgba(16, 185, 129, 0.04) 100%)', 
-                borderBottom: '2px solid rgba(16, 185, 129, 0.3)' 
+              <tr style={{
+                background: 'linear-gradient(180deg, rgba(16, 185, 129, 0.1) 0%, rgba(16, 185, 129, 0.04) 100%)',
+                borderBottom: '2px solid rgba(16, 185, 129, 0.3)'
               }}>
                 <th style={{ padding: '1rem', fontWeight: '700', color: 'var(--text-secondary)', width: '60px' }}>#</th>
                 <th style={{ padding: '1rem', fontWeight: '700', color: 'var(--text-secondary)' }}>TIMESTAMP</th>
@@ -807,13 +831,14 @@ const ReadingsContent = () => {
                 <th style={{ padding: '1rem', fontWeight: '700', color: '#059669', textAlign: 'center' }}>VOC GAS (PPM)</th>
                 <th style={{ padding: '1rem', fontWeight: '700', color: '#0284c7', textAlign: 'center' }}>NH3 (PPM)</th>
                 <th style={{ padding: '1rem', fontWeight: '700', color: '#7c3aed', textAlign: 'center' }}>H2S (PPM)</th>
+                <th style={{ padding: '1rem', fontWeight: '700', color: '#ef4444', textAlign: 'center' }}>SMOKE (PPM)</th>
                 <th style={{ padding: '1rem', fontWeight: '700', color: '#0ea5e9', textAlign: 'center' }}>WATER LEVEL</th>
               </tr>
             </thead>
             <tbody>
               {loading && readings.length === 0 ? (
                 <tr>
-                  <td colSpan="9" style={{ padding: '3rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
+                  <td colSpan="10" style={{ padding: '3rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
                     <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '0.75rem' }}>
                       <RefreshCw size={20} className="animate-spin" color="#10b981" />
                       Loading 2-day PCB telemetry stream...
@@ -829,10 +854,10 @@ const ReadingsContent = () => {
                   const rowKey = r.id || `read-${globalIdx}-${r.timestamp}`;
 
                   return (
-                    <tr 
+                    <tr
                       key={rowKey}
                       className={isJustArrived ? 'row-just-arrived' : ''}
-                      style={{ 
+                      style={{
                         borderBottom: '1px solid var(--border-color)',
                         transition: 'background-color 0.2s ease'
                       }}
@@ -947,6 +972,22 @@ const ReadingsContent = () => {
                         </span>
                       </td>
 
+                      {/* Smoke */}
+                      <td style={{ padding: '0.95rem 1rem', textAlign: 'center' }}>
+                        <span style={{
+                          display: 'inline-block',
+                          padding: '0.3rem 0.75rem',
+                          borderRadius: '8px',
+                          fontWeight: '800',
+                          fontSize: '0.92rem',
+                          backgroundColor: (Number(r.smoke ?? 0) >= 300) ? 'rgba(239, 68, 68, 0.16)' : 'rgba(249, 115, 22, 0.12)',
+                          color: (Number(r.smoke ?? 0) >= 300) ? '#dc2626' : '#ea580c',
+                          border: `1px solid ${(Number(r.smoke ?? 0) >= 300) ? 'rgba(239, 68, 68, 0.35)' : 'rgba(249, 115, 22, 0.3)'}`
+                        }}>
+                          {r.smoke ?? 0} <span style={{ fontSize: '0.72rem' }}>PPM</span>
+                        </span>
+                      </td>
+
                       {/* Water Level */}
                       <td style={{ padding: '0.95rem 1rem', textAlign: 'center' }}>
                         {(() => {
@@ -976,7 +1017,7 @@ const ReadingsContent = () => {
                 })
               ) : (
                 <tr>
-                  <td colSpan="9" style={{ padding: '3rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
+                  <td colSpan="10" style={{ padding: '3rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
                     No readings found matching "{searchTerm}"
                   </td>
                 </tr>
@@ -986,7 +1027,7 @@ const ReadingsContent = () => {
         </div>
 
         {/* Advanced Full Pagination Bar */}
-        <div className="no-print" style={{
+        <div className="no-print responsive-pagination" style={{
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',

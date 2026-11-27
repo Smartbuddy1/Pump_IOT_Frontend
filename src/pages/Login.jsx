@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Smartphone, Lock, Eye, EyeOff, Sun, Moon, AlertCircle, Loader2, CheckCircle2, ArrowRight, LockKeyhole } from 'lucide-react';
 import logoImg from '../assets/logo.png';
@@ -12,13 +12,17 @@ const Login = () => {
   const [loading, setLoading] = useState(false);
   const { user, login } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  const redirectTarget = (typeof location.state?.from === 'string' && location.state.from.startsWith('/'))
+    ? location.state.from
+    : '/dashboard';
 
-  // If already logged in, redirect to dashboard
+  // If already logged in, redirect to intended target or dashboard
   useEffect(() => {
     if (user) {
-      navigate('/dashboard', { replace: true });
+      navigate(redirectTarget, { replace: true });
     }
-  }, [user, navigate]);
+  }, [user, navigate, redirectTarget]);
 
   // Local theme state synchronized with document and localStorage
   const [theme, setTheme] = useState(localStorage.getItem('theme') || 'light');
@@ -38,7 +42,7 @@ const Login = () => {
 
     const result = await login(cleanUsername, cleanPassword);
     if (result && result.success) {
-      navigate('/dashboard', { replace: true });
+      navigate(redirectTarget, { replace: true });
     } else {
       setError(result?.message || 'Invalid credentials or login failed');
     }

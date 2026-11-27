@@ -3,7 +3,7 @@ import { useAuth } from '../context/AuthContext';
 import {
   Download, Filter,
   Thermometer, CloudRain, Wind, Droplets, Users, Maximize2, X, Calendar,
-  TrendingUp, TrendingDown, Activity, Clock, Zap
+  TrendingUp, TrendingDown, Activity, Clock, Zap, Flame
 } from 'lucide-react';
 import {
   AreaChart, Area, BarChart, Bar, Cell, XAxis, YAxis, CartesianGrid,
@@ -148,6 +148,7 @@ const formatTelemetryPoint = (r, metricType, mode = 'full') => {
       val = 80;
     }
   }
+  else if (metricType === 'smoke') val = Number(r.smoke) || 0;
   else if (metricType === 'usage') val = 1;
 
   if (metricType === 'odour') {
@@ -191,13 +192,14 @@ const Analysis = () => {
   const [liveFootfalls, setLiveFootfalls] = useState([]);
   const [isExporting, setIsExporting] = useState(false);
   const [filterApplied, setFilterApplied] = useState(true);
-  const [fullscreenGraph, setFullscreenGraph] = useState(null); // 'temp' | 'humidity' | 'odour' | 'water' | 'usage' | null
+  const [fullscreenGraph, setFullscreenGraph] = useState(null); // 'temp' | 'humidity' | 'odour' | 'smoke' | 'water' | 'usage' | null
   
   // Independent timeframe per graph card: '2D' (default: full continuous stream with timeline scroller)
   const [chartTimeframes, setChartTimeframes] = useState({
     temp: '2D',
     humidity: '2D',
     odour: '2D',
+    smoke: '2D',
     water: '2D',
     usage: '2D'
   });
@@ -284,6 +286,7 @@ const Analysis = () => {
         vocGas: parseFloat(data.odour || data.vocGas) || 0,
         nh3: parseFloat(data.nh3) || 0,
         h2s: parseFloat(data.h2s) || 0,
+        smoke: parseFloat(data.smoke) || 0,
         water: isWaterLow ? 10 : 85,
         liveWater: isWaterLow ? 'Low' : 'Normal',
         timestamp: data.timestamp || new Date().toISOString()
@@ -303,6 +306,7 @@ const Analysis = () => {
             live_odour: newReading.vocGas,
             live_nh3: newReading.nh3,
             live_h2s: newReading.h2s,
+            live_smoke: newReading.smoke,
             live_water: isWaterLow ? 'Low' : 'Normal',
             liveWater: isWaterLow ? 'Low' : 'Normal',
             status: 'Running'
@@ -321,16 +325,21 @@ const Analysis = () => {
       };
       setLiveFootfalls(prev => [newFootfall, ...(Array.isArray(prev) ? prev : [])]);
 
-      const todayStr = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
+      const nowD = new Date();
+      const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      const todayStr = `${String(nowD.getDate()).padStart(2, '0')} ${MONTHS[nowD.getMonth()]}`;
+      const todayYmd = `${nowD.getFullYear()}-${String(nowD.getMonth() + 1).padStart(2, '0')}-${String(nowD.getDate()).padStart(2, '0')}`;
       setUsageData(prev => {
         if (!Array.isArray(prev) || prev.length === 0) {
-          return [{ date: todayStr, value: 1 }];
+          return [{ date: todayStr, dateYmd: todayYmd, value: 1, users: 1 }];
         }
-        const exists = prev.some(r => r.date === todayStr);
+        const exists = prev.some(r => r.dateYmd === todayYmd || r.date === todayStr);
         if (exists) {
-          return prev.map(r => r.date === todayStr ? { ...r, value: (Number(r.value) || 0) + 1 } : r);
+          return prev.map(r => (r.dateYmd === todayYmd || r.date === todayStr)
+            ? { ...r, value: (Number(r.value) || 0) + 1, users: (Number(r.value) || 0) + 1 }
+            : r);
         } else {
-          return [...prev, { date: todayStr, value: 1 }];
+          return [...prev, { date: todayStr, dateYmd: todayYmd, value: 1, users: 1 }];
         }
       });
     };
@@ -348,10 +357,11 @@ const Analysis = () => {
     };
   }, []);
 
-  // 5 Datasets
+  // 6 Datasets
   const [tempData, setTempData] = useState([]);
   const [humidityData, setHumidityData] = useState([]);
   const [odourData, setOdourData] = useState([]);
+  const [smokeData, setSmokeData] = useState([]);
   const [waterData, setWaterData] = useState([]);
   const [usageData, setUsageData] = useState([]);
 
@@ -403,6 +413,7 @@ const Analysis = () => {
           avg_temp: 30,
           avg_humidity: 50,
           avg_odour: 30,
+          avg_smoke: 0,
           total_water_alerts: 0,
           total_visits: 12
         });
@@ -476,6 +487,7 @@ const Analysis = () => {
         avg_odour: Math.max(10, Math.min(1800, baseOdour + odourVariance)),
         avg_nh3: Math.max(10, Math.min(1500, (baseLiveValues.nh3 || 825) + ((dayOffset % 3) - 1) * 25)),
         avg_h2s: Math.max(10, Math.min(1500, (baseLiveValues.h2s || 1055) - ((dayOffset % 3) - 1) * 20)),
+        avg_smoke: Math.max(0, Number(baseLiveValues.smoke) || 0),
         avg_water: Math.max(5, Math.min(100, Math.round(baseWater + (isToday ? 0 : (dayOffset % 2 === 1 ? -2 : 3))))),
         total_water_alerts: isToday ? lowWaterCount : (lowWaterCount > 0 && dayOffset % 2 === 0 ? 1 : 0),
         total_visits: dailyVisits > 0 ? Math.max(0, dailyVisits + visitsVariance) : 0
@@ -500,63 +512,181 @@ const Analysis = () => {
       if (customFrom) params.startDate = customFrom;
       if (customTo) params.endDate = customTo;
 
-      const [res, readingsRes, footfallRes] = await Promise.all([
+      const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      const formatYmdToShort = (ymd) => {
+        const [y, m, d] = String(ymd || '').slice(0, 10).split('-').map(Number);
+        if (!y || !m || !d) return String(ymd || '');
+        return `${String(d).padStart(2, '0')} ${MONTHS_SHORT[m - 1] || ''}`.trim();
+      };
+      const toLocalYmd = (val) => {
+        const dt = new Date(val);
+        if (isNaN(dt.getTime())) return '';
+        return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+      };
+
+      let reportFrom = customFrom || '';
+      let reportTo = customTo || '';
+      if (!reportFrom && !reportTo && filterType === 'Financial Year') {
+        const fyMatch = String(financialYear || '').match(/(\d{4})-(\d{2})/);
+        if (fyMatch) {
+          const startYear = Number(fyMatch[1]);
+          reportFrom = `${startYear}-04-01`;
+          reportTo = `${startYear + 1}-03-31`;
+        }
+      }
+      const reportParams = {
+        ...params,
+        ...(reportFrom ? { startDate: reportFrom } : {}),
+        ...(reportTo ? { endDate: reportTo } : {})
+      };
+
+      const [res, readingsRes, footfallRes, footfallReportRes, sensorReportRes] = await Promise.all([
         api.get('/analytics/history', { params }).catch(() => ({ data: { data: [] } })),
         api.get('/analytics/readings', { params: { ...params, days: 'all', limit: 'all' } }).catch(() => ({ data: { data: [] } })),
-        api.get('/analytics/footfall-readings', { params: { ...params, days: 'all', limit: 'all' } }).catch(() => ({ data: { data: [] } }))
+        api.get('/analytics/footfall-readings', { params: { ...params, days: 'all', limit: 'all' } }).catch(() => ({ data: { data: [] } })),
+        api.get('/analytics/footfall-reports', { params: reportParams }).catch(() => ({ data: { data: [] } })),
+        api.get('/analytics/sensor-reports', { params: reportParams }).catch(() => ({ data: { data: [] } }))
       ]);
 
-      const rawReadings = readingsRes.data?.data || [];
-      if (Array.isArray(rawReadings) && rawReadings.length > 0) {
-        setLiveReadings(rawReadings);
-      }
+      const rawReadingsAll = Array.isArray(readingsRes.data?.data) ? readingsRes.data.data : [];
+      const rawReadings = (reportFrom || reportTo)
+        ? rawReadingsAll.filter(r => {
+            const ymd = toLocalYmd(r.timestamp);
+            if (!ymd) return false;
+            if (reportFrom && ymd < reportFrom) return false;
+            if (reportTo && ymd > reportTo) return false;
+            return true;
+          })
+        : rawReadingsAll;
+      setLiveReadings(rawReadings);
 
-      const rawFootfalls = footfallRes.data?.data || [];
-      if (Array.isArray(rawFootfalls) && rawFootfalls.length > 0) {
-        setLiveFootfalls(rawFootfalls);
-      }
+      const rawFootfallsAll = Array.isArray(footfallRes.data?.data) ? footfallRes.data.data : [];
+      const rawFootfalls = (reportFrom || reportTo)
+        ? rawFootfallsAll.filter(f => {
+            const ymd = toLocalYmd(f.timestamp);
+            if (!ymd) return false;
+            if (reportFrom && ymd < reportFrom) return false;
+            if (reportTo && ymd > reportTo) return false;
+            return true;
+          })
+        : rawFootfallsAll;
+      setLiveFootfalls(rawFootfalls);
 
-      let history = (res.data?.success && Array.isArray(res.data.data) && res.data.data.length > 0)
+      const history = (res.data?.success && Array.isArray(res.data.data))
         ? res.data.data
-        : null;
+        : [];
 
-      if (!history || history.length === 0) {
-        history = generateFallbackAnalytics(customMachine, mList, customRo, customFrom, customTo);
-      }
+      // Aggregate full-range daily sensor reports (matching Reports page dataset)
+      const rawSensorReports = Array.isArray(sensorReportRes.data?.data) ? sensorReportRes.data.data : [];
+      const sensorDayBuckets = new Map();
+      rawSensorReports.forEach(row => {
+        const ymd = String(row.date_ymd || '').slice(0, 10) || (row.raw_date ? toLocalYmd(row.raw_date) : '');
+        if (!ymd) return;
+        if (!sensorDayBuckets.has(ymd)) {
+          sensorDayBuckets.set(ymd, { count: 0, temp: 0, hum: 0, voc: 0, nh3: 0, h2s: 0, smoke: 0, water: 0, waterAlerts: 0 });
+        }
+        const b = sensorDayBuckets.get(ymd);
+        b.count += 1;
+        b.temp += Number(row.tempAvg) || 0;
+        b.hum += Number(row.humidityAvg) || 0;
+        b.voc += Number(row.vocAvg) || 0;
+        b.nh3 += Number(row.nh3Avg) || 0;
+        b.h2s += Number(row.h2sAvg) || 0;
+        b.smoke += Number(row.smokeAvg) || 0;
+        b.water += (row.waterAvg !== null && row.waterAvg !== undefined) ? Number(row.waterAvg) : (Number(row.waterAlerts) > 0 ? 15 : 80);
+        b.waterAlerts += Number(row.waterAlerts) || 0;
+      });
 
-      setTempData(history.map(row => ({ date: row.date, value: Number(row.avg_temp) || 30 })));
-      setHumidityData(history.map(row => ({ date: row.date, value: Number(row.avg_humidity) || 50 })));
-      setOdourData(history.map(row => {
-        const o = Number(row.avg_odour ?? row.value) || 35;
-        const n = Number(row.avg_nh3 ?? row.nh3) || (baseLiveValues.nh3 || 825);
-        const h = Number(row.avg_h2s ?? row.h2s) || (baseLiveValues.h2s || 1055);
-        return { date: row.date, value: o, odour: o, nh3: n, h2s: h };
-      }));
-      setWaterData(history.map(row => ({ date: row.date, value: Number(row.avg_water ?? row.water) || (Number(row.total_water_alerts) > 0 ? 15 : 80) })));
-      setUsageData(history.map(row => ({
+      const mergedSensorMap = new Map();
+      sensorDayBuckets.forEach((b, ymd) => {
+        const c = b.count || 1;
+        mergedSensorMap.set(ymd, {
+          dateYmd: ymd,
+          date: formatYmdToShort(ymd),
+          avg_temp: Math.round((b.temp / c) * 10) / 10,
+          avg_humidity: Math.round((b.hum / c) * 10) / 10,
+          avg_odour: Math.round((b.voc / c) * 10) / 10,
+          avg_nh3: Math.round((b.nh3 / c) * 10) / 10,
+          avg_h2s: Math.round((b.h2s / c) * 10) / 10,
+          avg_smoke: Math.round((b.smoke / c) * 10) / 10,
+          avg_water: Math.round((b.water / c) * 10) / 10,
+          total_water_alerts: b.waterAlerts
+        });
+      });
+
+      history.forEach(row => {
+        if (row.avg_temp === null || row.avg_temp === undefined) return;
+        const ymd = String(row.date_ymd || '').slice(0, 10);
+        if (ymd && !mergedSensorMap.has(ymd)) {
+          mergedSensorMap.set(ymd, {
+            dateYmd: ymd,
+            date: formatYmdToShort(ymd) || row.date,
+            avg_temp: Number(row.avg_temp),
+            avg_humidity: row.avg_humidity !== null && row.avg_humidity !== undefined ? Number(row.avg_humidity) : 0,
+            avg_odour: Number(row.avg_odour ?? row.value) || 0,
+            avg_nh3: Number(row.avg_nh3 ?? row.nh3) || 0,
+            avg_h2s: Number(row.avg_h2s ?? row.h2s) || 0,
+            avg_smoke: Number(row.avg_smoke ?? row.smoke) || 0,
+            avg_water: (row.avg_water !== null && row.avg_water !== undefined) ? Number(row.avg_water) : (Number(row.total_water_alerts) > 0 ? 15 : 80),
+            total_water_alerts: Number(row.total_water_alerts) || 0
+          });
+        }
+      });
+
+      const sensorHistory = Array.from(mergedSensorMap.values()).sort((a, b) => a.dateYmd.localeCompare(b.dateYmd));
+
+      setTempData(sensorHistory.map(row => ({ date: row.date, dateYmd: row.dateYmd, value: row.avg_temp })));
+      setHumidityData(sensorHistory.map(row => ({ date: row.date, dateYmd: row.dateYmd, value: row.avg_humidity })));
+      setOdourData(sensorHistory.map(row => ({
         date: row.date,
-        value: (row.total_visits !== undefined && row.total_visits !== null && !isNaN(Number(row.total_visits)))
-          ? Number(row.total_visits)
-          : 0
+        dateYmd: row.dateYmd,
+        value: row.avg_odour,
+        odour: row.avg_odour,
+        nh3: row.avg_nh3,
+        h2s: row.avg_h2s
       })));
+      setSmokeData(sensorHistory.map(row => ({ date: row.date, dateYmd: row.dateYmd, value: row.avg_smoke })));
+      setWaterData(sensorHistory.map(row => ({ date: row.date, dateYmd: row.dateYmd, value: row.avg_water })));
+
+      // Aggregate full-range daily usage / footfall reports (matching Reports Usage Analytics 1:1)
+      const rawFootfallReports = Array.isArray(footfallReportRes.data?.data) ? footfallReportRes.data.data : [];
+      const dailyUsageMap = new Map();
+      rawFootfallReports.forEach(row => {
+        const ymd = String(row.date || '').slice(0, 10);
+        if (!ymd) return;
+        const visits = Number(row.visits) || 0;
+        if (visits <= 0) return;
+        dailyUsageMap.set(ymd, (dailyUsageMap.get(ymd) || 0) + visits);
+      });
+
+      history.forEach(row => {
+        const ymd = String(row.date_ymd || '').slice(0, 10);
+        const visits = Number(row.total_visits) || 0;
+        if (ymd && visits > 0 && !dailyUsageMap.has(ymd)) {
+          dailyUsageMap.set(ymd, visits);
+        }
+      });
+
+      const usageHistory = Array.from(dailyUsageMap.entries())
+        .map(([ymd, visits]) => ({
+          date: formatYmdToShort(ymd),
+          dateYmd: ymd,
+          value: visits,
+          users: visits
+        }))
+        .sort((a, b) => a.dateYmd.localeCompare(b.dateYmd));
+
+      setUsageData(usageHistory);
     } catch (error) {
       console.error('Failed to fetch analytics:', error);
-      const history = generateFallbackAnalytics(customMachine, mList, customRo, customFrom, customTo);
-      setTempData(history.map(row => ({ date: row.date, value: Number(row.avg_temp) || 30 })));
-      setHumidityData(history.map(row => ({ date: row.date, value: Number(row.avg_humidity) || 50 })));
-      setOdourData(history.map(row => {
-        const o = Number(row.avg_odour ?? row.value) || 35;
-        const n = Number(row.avg_nh3 ?? row.nh3) || (baseLiveValues.nh3 || 825);
-        const h = Number(row.avg_h2s ?? row.h2s) || (baseLiveValues.h2s || 1055);
-        return { date: row.date, value: o, odour: o, nh3: n, h2s: h };
-      }));
-      setWaterData(history.map(row => ({ date: row.date, value: Number(row.avg_water ?? row.water) || (Number(row.total_water_alerts) > 0 ? 15 : 80) })));
-      setUsageData(history.map(row => ({
-        date: row.date,
-        value: (row.total_visits !== undefined && row.total_visits !== null && !isNaN(Number(row.total_visits)))
-          ? Number(row.total_visits)
-          : 0
-      })));
+      setLiveReadings([]);
+      setLiveFootfalls([]);
+      setTempData([]);
+      setHumidityData([]);
+      setOdourData([]);
+      setSmokeData([]);
+      setWaterData([]);
+      setUsageData([]);
     }
   };
 
@@ -627,6 +757,8 @@ const Analysis = () => {
           const waterVal = (rawWater === 'low' || (!isNaN(numWater) && numWater <= 25)) ? 'Low' : 'Normal';
 
           const odourVal = String(m.live_odour ?? m.liveOdour ?? 'Normal').trim() || 'Normal';
+          const rawSmoke = m.live_smoke ?? m.liveSmoke ?? '0';
+          const cleanSmoke = Number(String(rawSmoke).replace(/[^0-9.-]/g, '')) || 0;
 
           return {
             ...m,
@@ -637,7 +769,9 @@ const Analysis = () => {
             live_water: waterVal,
             liveWater: waterVal,
             live_odour: odourVal,
-            liveOdour: odourVal
+            liveOdour: odourVal,
+            live_smoke: cleanSmoke,
+            liveSmoke: `${cleanSmoke} PPM`
           };
         });
 
@@ -663,6 +797,7 @@ const Analysis = () => {
       temp: selectedTimeframe,
       humidity: selectedTimeframe,
       odour: selectedTimeframe,
+      smoke: selectedTimeframe,
       water: selectedTimeframe,
       usage: selectedTimeframe
     });
@@ -701,22 +836,40 @@ const Analysis = () => {
     });
   }, [machines, selectedRo, isOmcAdmin, isRoUser, selectedClient, ros, user?.roId, currentRo?.id]);
 
+  const isMachineInactive = (m) => {
+    if (!m) return false;
+    const statusStr = String(m.status || '').toLowerCase();
+    const matchedRo = ros.find(r => String(r.id) === String(m.ro_id || m.roId) || (m.roName && r.name === m.roName));
+    const roInactive = matchedRo && String(matchedRo.status || '').toLowerCase() === 'inactive';
+    return statusStr === 'inactive' || statusStr === 'offline' || roInactive;
+  };
+
   const baseLiveValues = useMemo(() => {
     let relevant = filteredMachinesForDropdown;
     if (selectedMachine && selectedMachine !== 'All') {
       const match = machines.find(m => String(m.name) === String(selectedMachine) || String(m.id) === String(selectedMachine) || String(m.db_id) === String(selectedMachine));
       if (match) relevant = [match];
     }
-    const count = relevant.length || 1;
-    const latestLive = liveReadings.length > 0 ? liveReadings[0] : null;
-    const temp = latestLive ? (Number(latestLive.temp) || 30) : (Math.round(relevant.reduce((sum, m) => sum + (Number(m.live_temp) || 30), 0) / count) || 30);
-    const hum = latestLive ? (Number(latestLive.humidity) || 52) : (Math.round(relevant.reduce((sum, m) => sum + (Number(m.live_humidity) || 52), 0) / count) || 52);
-    const odour = latestLive ? (Number(latestLive.vocGas) || 1098) : Math.round(relevant.reduce((sum, m) => {
-      const num = Number(String(m.live_odour || '35').replace(/[^0-9.-]/g, ''));
-      return sum + (isNaN(num) || num <= 0 ? 35 : num);
-    }, 0) / count) || 35;
-    const nh3 = latestLive ? (Number(latestLive.nh3) || 825) : 825;
-    const h2s = latestLive ? (Number(latestLive.h2s) || 1055) : 1055;
+    const activeRelevant = relevant.filter(m => !isMachineInactive(m));
+    if (activeRelevant.length === 0) {
+      return { temp: 0, hum: 0, odour: 0, nh3: 0, h2s: 0, smoke: 0, water: 0, waterAlerts: 0, visits: 0 };
+    }
+
+    const activeNamesSet = new Set(activeRelevant.map(m => String(m.name || m.id || '').toLowerCase().replace(/o/g, '0')));
+    const matchingLiveReadings = (liveReadings || []).filter(r =>
+      activeNamesSet.has(String(r.machineId || '').toLowerCase().replace(/o/g, '0'))
+    );
+    const count = activeRelevant.length;
+    const latestLive = matchingLiveReadings.length > 0 ? matchingLiveReadings[0] : null;
+    const temp = latestLive ? (Number(latestLive.temp) || 0) : (Math.round(activeRelevant.reduce((sum, m) => sum + (Number(m.live_temp) || 0), 0) / count) || 0);
+    const hum = latestLive ? (Number(latestLive.humidity) || 0) : (Math.round(activeRelevant.reduce((sum, m) => sum + (Number(m.live_humidity) || 0), 0) / count) || 0);
+    const odour = latestLive ? (Number(latestLive.vocGas) || 0) : Math.round(activeRelevant.reduce((sum, m) => {
+      const num = Number(String(m.live_odour || '0').replace(/[^0-9.-]/g, ''));
+      return sum + (isNaN(num) || num <= 0 ? 0 : num);
+    }, 0) / count);
+    const nh3 = latestLive ? (Number(latestLive.nh3) || 0) : Math.round(activeRelevant.reduce((sum, m) => sum + (Number(m.live_nh3) || 0), 0) / count);
+    const h2s = latestLive ? (Number(latestLive.h2s) || 0) : Math.round(activeRelevant.reduce((sum, m) => sum + (Number(m.live_h2s) || 0), 0) / count);
+    const smoke = latestLive ? (Number(latestLive.smoke) || 0) : Math.round(activeRelevant.reduce((sum, m) => sum + (Number(String(m.live_smoke ?? m.liveSmoke ?? '0').replace(/[^0-9.-]/g, '')) || 0), 0) / count);
     const getWaterLevel = (w) => {
       if (w === undefined || w === null) return 80;
       const cleanW = String(w).replace('%', '').trim().toLowerCase();
@@ -727,12 +880,12 @@ const Analysis = () => {
     };
     const waterLevel = latestLive 
       ? getWaterLevel(latestLive.water ?? latestLive.liveWater) 
-      : (Math.round(relevant.reduce((sum, m) => sum + getWaterLevel(m.live_water ?? m.liveWater), 0) / count) || 80);
-    const waterAlerts = latestLive ? (isWaterAlert(latestLive.water ?? latestLive.liveWater) ? 1 : 0) : relevant.filter(m => isWaterAlert(m.live_water ?? m.liveWater)).length;
-    const visits = relevant.reduce((sum, m) => sum + (Number(m.visits) || Number(m.usage) || 0), 0);
+      : (Math.round(activeRelevant.reduce((sum, m) => sum + getWaterLevel(m.live_water ?? m.liveWater), 0) / count) || 0);
+    const waterAlerts = latestLive ? (isWaterAlert(latestLive.water ?? latestLive.liveWater) ? 1 : 0) : activeRelevant.filter(m => isWaterAlert(m.live_water ?? m.liveWater)).length;
+    const visits = activeRelevant.reduce((sum, m) => sum + (Number(m.visits) || Number(m.usage) || 0), 0);
 
-    return { temp, hum, odour, nh3, h2s, water: waterLevel, waterAlerts, visits };
-  }, [filteredMachinesForDropdown, selectedMachine, machines, liveReadings]);
+    return { temp, hum, odour, nh3, h2s, smoke, water: waterLevel, waterAlerts, visits };
+  }, [filteredMachinesForDropdown, selectedMachine, machines, ros, liveReadings]);
 
   const getTimeframeSubtitle = (timeframe, metricLabel) => {
     if (timeframe === '1H') return `Last 1 Hour (${metricLabel})`;
@@ -746,16 +899,6 @@ const Analysis = () => {
   };
 
   const getTimeframeData = (metricType, timeframe, rawHistory, baseVal) => {
-    let relevantReadings = liveReadings;
-    if (selectedMachine && selectedMachine !== 'All') {
-      const target = String(selectedMachine).toLowerCase();
-      const filtered = liveReadings.filter(r => 
-        String(r.machineId).toLowerCase() === target ||
-        String(r.machineId).toLowerCase().replace(/o/g, '0') === target.replace(/o/g, '0')
-      );
-      if (filtered.length > 0) relevantReadings = filtered;
-    }
-
     const isSameCalendarDay = (d1, d2) => {
       if (!d1 || !d2 || isNaN(d1.getTime()) || isNaN(d2.getTime())) return false;
       return d1.getFullYear() === d2.getFullYear() &&
@@ -763,39 +906,81 @@ const Analysis = () => {
              d1.getDate() === d2.getDate();
     };
 
+    const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const fmtYmd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const fmtShort = (d) => `${String(d.getDate()).padStart(2, '0')} ${MONTHS_SHORT[d.getMonth()]}`;
+
     const now = new Date();
     const todayDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const todayStr = now.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
-    const todayStrShort = now.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
+    const todayStrShort = fmtShort(todayDate);
+    const todayYmd = fmtYmd(todayDate);
     const yestDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
     const yesterdayStr = yestDate.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
-    const yesterdayStrShort = yestDate.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
+    const yesterdayStrShort = fmtShort(yestDate);
+    const yesterdayYmd = fmtYmd(yestDate);
+    const past6Date = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6);
+    const past6Ymd = fmtYmd(past6Date);
+    const past29Date = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29);
+    const past29Ymd = fmtYmd(past29Date);
+
+    const targetMachinesList = (selectedMachine && selectedMachine !== 'All')
+      ? machines.filter(m => String(m.name) === String(selectedMachine) || String(m.id) === String(selectedMachine) || String(m.db_id) === String(selectedMachine))
+      : filteredMachinesForDropdown;
+    const allTargetsInactive = targetMachinesList.length > 0 && targetMachinesList.every(isMachineInactive);
+
+    const inactiveNamesSet = new Set(
+      machines.filter(isMachineInactive).map(m => String(m.name || m.id || '').toLowerCase().replace(/o/g, '0'))
+    );
+    const allowedDropdownSet = new Set(
+      filteredMachinesForDropdown.map(m => String(m.name || m.id || '').toLowerCase().replace(/o/g, '0'))
+    );
+
+    const filterStreamByMachineAndStatus = (items) => {
+      let list = Array.isArray(items) ? items : [];
+      if (selectedMachine && selectedMachine !== 'All') {
+        const target = String(selectedMachine).toLowerCase().replace(/o/g, '0');
+        list = list.filter(r => String(r.machineId || '').toLowerCase().replace(/o/g, '0') === target);
+      } else if (filteredMachinesForDropdown.length > 0) {
+        list = list.filter(r => allowedDropdownSet.has(String(r.machineId || '').toLowerCase().replace(/o/g, '0')));
+      }
+      // Hide today's readings for currently Inactive machines; preserve past (< today) historical readings
+      return list.filter(r => {
+        const normId = String(r.machineId || '').toLowerCase().replace(/o/g, '0');
+        if (!inactiveNamesSet.has(normId)) return true;
+        const d = new Date(r.timestamp);
+        return !isNaN(d.getTime()) && d < todayDate;
+      });
+    };
+
+    const relevantReadings = filterStreamByMachineAndStatus(liveReadings);
+
+    const isTodayHistoryLabel = (lbl) => {
+      const s = String(lbl || '').trim();
+      return s === todayStrShort || s === todayStr || s.startsWith(todayYmd);
+    };
+    const scopedHistory = (Array.isArray(rawHistory) ? rawHistory : []).filter(row => {
+      if (!row) return false;
+      if (allTargetsInactive && isTodayHistoryLabel(row.date)) return false;
+      return true;
+    });
 
     // Dedicated Handler for Daily User Footfall
     if (metricType === 'usage') {
-      let relevantFootfalls = liveFootfalls;
-      if (selectedMachine && selectedMachine !== 'All') {
-        const target = String(selectedMachine).toLowerCase();
-        relevantFootfalls = (liveFootfalls || []).filter(f => 
-          String(f.machineId).toLowerCase() === target ||
-          String(f.machineId).toLowerCase().replace(/o/g, '0') === target.replace(/o/g, '0')
-        );
-      }
+      const relevantFootfalls = filterStreamByMachineAndStatus(liveFootfalls);
 
-      // Map rawHistory by date for historical dates
+      // Map scopedHistory both by dateYmd (YYYY-MM-DD) and DD Mon display label
       const historyLookup = {};
-      if (Array.isArray(rawHistory)) {
-        rawHistory.forEach(row => {
-          if (row.date) {
-            const v = Number(row.value ?? row.total_visits ?? row.users);
-            historyLookup[row.date] = !isNaN(v) ? v : 0;
-          }
-        });
-      }
+      const historyByYmd = {};
+      scopedHistory.forEach(row => {
+        const v = Number(row.value ?? row.total_visits ?? row.users);
+        const cleanV = !isNaN(v) ? v : 0;
+        if (row.date) historyLookup[row.date] = cleanV;
+        if (row.dateYmd) historyByYmd[String(row.dateYmd).slice(0, 10)] = cleanV;
+      });
 
-      // Known totals from history (e.g. 29 visits for 05 Nov)
-      const rawYestTotal = Number(historyLookup[yesterdayStrShort] || 0);
-      const rawTodayTotal = Number(historyLookup[todayStrShort] || 0);
+      const rawYestTotal = Number(historyByYmd[yesterdayYmd] ?? historyLookup[yesterdayStrShort] ?? 0);
+      const rawTodayTotal = Number(historyByYmd[todayYmd] ?? historyLookup[todayStrShort] ?? 0);
 
       const yestEvents = (relevantFootfalls || []).filter(f => {
         const d = new Date(f.timestamp);
@@ -811,6 +996,9 @@ const Analysis = () => {
 
       // 1. Hourly View (Last 1 Hour: 12 intervals of 5 minutes)
       if (timeframe === '1H') {
+        if (allTargetsInactive || (relevantFootfalls.length === 0 && totalTodayVisits === 0)) {
+          return [];
+        }
         const points = [];
         const curTime = new Date();
         for (let i = 11; i >= 0; i--) {
@@ -828,6 +1016,9 @@ const Analysis = () => {
 
       // 2. Today View (Hour by hour for today)
       if (timeframe === 'Today') {
+        if (allTargetsInactive || (todayEvents.length === 0 && totalTodayVisits === 0)) {
+          return [];
+        }
         const hourly = [];
         const curH = now.getHours();
         for (let h = 6; h <= Math.max(curH, 20); h++) {
@@ -854,8 +1045,11 @@ const Analysis = () => {
         return hourly;
       }
 
-      // 3. Yesterday View (Hourly slots for yesterday - ensures 05 Nov visits e.g. 29 are displayed)
+      // 3. Yesterday View (Hourly slots for yesterday - only when yesterday has recorded footfalls)
       if (timeframe === 'Yesterday') {
+        if (yestEvents.length === 0 && totalYestVisits === 0) {
+          return [];
+        }
         const hourly = [];
         for (let h = 8; h <= 20; h += 2) {
           const ampm = h >= 12 ? 'PM' : 'AM';
@@ -870,11 +1064,10 @@ const Analysis = () => {
 
         const currentSum = hourly.reduce((sum, item) => sum + item.value, 0);
         if (totalYestVisits > 0 && currentSum === 0) {
-          // Realistic distribution curve across yesterday's daylight hours
           const ratios = [0.07, 0.17, 0.24, 0.28, 0.14, 0.07, 0.03];
           let distributed = ratios.map(r => Math.round(totalYestVisits * r));
           const diff = totalYestVisits - distributed.reduce((a, b) => a + b, 0);
-          distributed[3] += diff; // peak at 02:00 PM
+          distributed[3] += diff;
           hourly.forEach((item, idx) => {
             item.value = Math.max(0, distributed[idx] || 0);
             item.users = item.value;
@@ -883,22 +1076,40 @@ const Analysis = () => {
         return hourly;
       }
 
-      // 4. 2D / All View (Yesterday & Today continuous timeline - ensures 05 Nov is counted)
+      // 4. 2D / All View: Show full recorded daily usage matching Reports whenever historical days exist,
+      // or yesterday+today hourly spans when usage only exists in the last 2 days.
       if (timeframe === '2D') {
+        const hasOlderHistory = scopedHistory.some(r => r.dateYmd && r.dateYmd < yesterdayYmd);
+        const activeTodayVisits = allTargetsInactive ? 0 : totalTodayVisits;
+        const activeTodayEvents = allTargetsInactive ? [] : todayEvents;
+        const hasRecent2D = totalYestVisits > 0 || activeTodayVisits > 0 || yestEvents.length > 0 || activeTodayEvents.length > 0;
+
+        if ((hasOlderHistory || !hasRecent2D) && scopedHistory.length > 0) {
+          return scopedHistory.map(r => {
+            const val = Number(r.value ?? r.total_visits ?? r.users) || 0;
+            return { date: r.date, dateYmd: r.dateYmd, time: r.date, value: val, users: val };
+          });
+        }
+
+        if (!hasRecent2D) {
+          return [];
+        }
         const spans = [
           { label: `${yesterdayStrShort} 09:00 AM`, isYest: true, hStart: 8, hEnd: 11, ratio: 0.15 },
           { label: `${yesterdayStrShort} 01:00 PM`, isYest: true, hStart: 12, hEnd: 14, ratio: 0.50 },
           { label: `${yesterdayStrShort} 05:00 PM`, isYest: true, hStart: 15, hEnd: 18, ratio: 0.30 },
           { label: `${yesterdayStrShort} 09:00 PM`, isYest: true, hStart: 19, hEnd: 23, ratio: 0.05 },
-          { label: `${todayStrShort} 08:00 AM`, isYest: false, hStart: 6, hEnd: 9, ratio: 0.20 },
-          { label: `${todayStrShort} 11:00 AM`, isYest: false, hStart: 10, hEnd: 12, ratio: 0.35 },
-          { label: `${todayStrShort} 02:00 PM`, isYest: false, hStart: 13, hEnd: 15, ratio: 0.30 },
-          { label: `${todayStrShort} 05:00 PM`, isYest: false, hStart: 16, hEnd: 19, ratio: 0.15 },
-          { label: `${todayStrShort} 09:00 PM`, isYest: false, hStart: 20, hEnd: 23, ratio: 0.00 }
+          ...(allTargetsInactive ? [] : [
+            { label: `${todayStrShort} 08:00 AM`, isYest: false, hStart: 6, hEnd: 9, ratio: 0.20 },
+            { label: `${todayStrShort} 11:00 AM`, isYest: false, hStart: 10, hEnd: 12, ratio: 0.35 },
+            { label: `${todayStrShort} 02:00 PM`, isYest: false, hStart: 13, hEnd: 15, ratio: 0.30 },
+            { label: `${todayStrShort} 05:00 PM`, isYest: false, hStart: 16, hEnd: 19, ratio: 0.15 },
+            { label: `${todayStrShort} 09:00 PM`, isYest: false, hStart: 20, hEnd: 23, ratio: 0.00 }
+          ])
         ];
 
         const resultSpans = spans.map(s => {
-          const eventsList = s.isYest ? yestEvents : todayEvents;
+          const eventsList = s.isYest ? yestEvents : activeTodayEvents;
           const count = eventsList.filter(f => {
             const d = new Date(f.timestamp);
             return d.getHours() >= s.hStart && d.getHours() <= s.hEnd;
@@ -906,25 +1117,23 @@ const Analysis = () => {
           return { date: s.label, time: s.label, value: count, users: count, isYest: s.isYest, ratio: s.ratio };
         });
 
-        // Ensure yesterday's span accurately reflects total visits (e.g. 29 visits)
         const yestResultSum = resultSpans.filter(s => s.isYest).reduce((a, b) => a + b.value, 0);
         if (totalYestVisits > 0 && yestResultSum === 0) {
           const yestSpans = resultSpans.filter(s => s.isYest);
           let assigned = yestSpans.map(s => Math.round(totalYestVisits * s.ratio));
           const diff = totalYestVisits - assigned.reduce((a, b) => a + b, 0);
-          assigned[1] += diff; // peak at 01:00 PM
+          assigned[1] += diff;
           yestSpans.forEach((s, i) => {
             s.value = Math.max(0, assigned[i]);
             s.users = s.value;
           });
         }
 
-        // Ensure today's span reflects visits if any
         const todayResultSum = resultSpans.filter(s => !s.isYest).reduce((a, b) => a + b.value, 0);
-        if (totalTodayVisits > 0 && todayResultSum === 0) {
+        if (activeTodayVisits > 0 && todayResultSum === 0) {
           const todaySpans = resultSpans.filter(s => !s.isYest);
-          let assigned = todaySpans.map(s => Math.round(totalTodayVisits * s.ratio));
-          const diff = totalTodayVisits - assigned.reduce((a, b) => a + b, 0);
+          let assigned = todaySpans.map(s => Math.round(activeTodayVisits * s.ratio));
+          const diff = activeTodayVisits - assigned.reduce((a, b) => a + b, 0);
           assigned[1] += diff;
           todaySpans.forEach((s, i) => {
             s.value = Math.max(0, assigned[i]);
@@ -935,255 +1144,190 @@ const Analysis = () => {
         return resultSpans.map(({ date, time, value, users }) => ({ date, time, value, users }));
       }
 
-      // 5. 30D View (Last 30 Days)
+      // 5. 30D View (Last 30 Days - only when scopedHistory has data)
       if (timeframe === '30D' || timeframe === 'Monthly') {
+        if (scopedHistory.length === 0) return [];
         const days30 = [];
-        for (let i = 29; i >= 0; i--) {
-          const dt = new Date();
-          dt.setDate(dt.getDate() - i);
-          const dateKey = dt.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
-          const count = historyLookup[dateKey] ?? 0;
-          days30.push({ date: dateKey, value: count, users: count });
+        for (let i = 29; i >= (allTargetsInactive ? 1 : 0); i--) {
+          const dt = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+          const ymd = fmtYmd(dt);
+          const dateKey = fmtShort(dt);
+          const count = historyByYmd[ymd] ?? historyLookup[dateKey] ?? 0;
+          days30.push({ date: dateKey, dateYmd: ymd, value: count, users: count });
         }
         return days30;
       }
 
       // 6. Financial Year View (FY)
       if (timeframe === 'FY') {
+        if (scopedHistory.length === 0) return [];
         const fyMonths = ['Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec', 'Jan', 'Feb', 'Mar'];
-        const curMonthStr = todayDate.toLocaleDateString('en-GB', { month: 'short' });
-        const totalVisitsCount = Object.values(historyLookup).reduce((s, v) => s + v, 0);
-        return fyMonths.map((m) => {
-          const val = m === curMonthStr ? totalVisitsCount : 0;
-          return { date: m, value: val, users: val };
+        const monthTotals = {};
+        scopedHistory.forEach(row => {
+          const mMatch = String(row.date || '').match(/(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)/i);
+          const mKey = mMatch ? (mMatch[1].charAt(0).toUpperCase() + mMatch[1].slice(1).toLowerCase()) : MONTHS_SHORT[todayDate.getMonth()];
+          monthTotals[mKey] = (monthTotals[mKey] || 0) + (Number(row.value ?? row.total_visits ?? row.users) || 0);
         });
+        return fyMonths.map((m) => ({
+          date: m,
+          value: monthTotals[m] || 0,
+          users: monthTotals[m] || 0
+        }));
       }
 
       // Default: Last 7 Days Daily User Footfall (for 'Weekly' / 7D)
+      if (scopedHistory.length === 0) return [];
       const sevenDays = [];
-      for (let i = 6; i >= 0; i--) {
-        const dt = new Date();
-        dt.setDate(dt.getDate() - i);
-        const dateKey = dt.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
-        const count = historyLookup[dateKey] ?? 0;
-        sevenDays.push({ date: dateKey, value: count, users: count });
+      for (let i = 6; i >= (allTargetsInactive ? 1 : 0); i--) {
+        const dt = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+        const ymd = fmtYmd(dt);
+        const dateKey = fmtShort(dt);
+        const count = historyByYmd[ymd] ?? historyLookup[dateKey] ?? 0;
+        sevenDays.push({ date: dateKey, dateYmd: ymd, value: count, users: count });
       }
       return sevenDays;
     }
 
     // 1. Hourly View (Last 1 hour of live 30s packets)
     if (timeframe === '1H') {
-      if (Array.isArray(relevantReadings) && relevantReadings.length > 0) {
-        const recent = relevantReadings.slice(0, 120).reverse();
-        return recent.map(r => formatTelemetryPoint(r, metricType, 'time'));
+      if (allTargetsInactive || !Array.isArray(relevantReadings) || relevantReadings.length === 0) {
+        return [];
       }
-      const points = [];
-      const now = new Date();
-      for (let i = 11; i >= 0; i--) {
-        const pt = new Date(now.getTime() - i * 5 * 60 * 1000);
-        const timeLabel = pt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true });
-        let val = baseVal;
-        if (metricType === 'water') val = Math.max(5, Math.min(100, Math.round(baseVal + ((i % 3) - 1) * 2)));
-        else if (metricType === 'usage') val = Math.max(1, Math.round((baseVal || 25) / 12));
-        else val = Math.round((baseVal + ((i % 3) - 1) * 0.4) * 10) / 10;
-        points.push({ date: timeLabel, time: timeLabel, value: val, odour: val, nh3: baseLiveValues.nh3 || 825, h2s: baseLiveValues.h2s || 1055 });
-      }
-      return points;
+      const recent = relevantReadings.slice(0, 120).reverse();
+      return recent.map(r => formatTelemetryPoint(r, metricType, 'time'));
     }
 
-    // 2. Today View (All readings belonging to today, 00:00 to now)
+    // 2. Today View (All readings belonging to today)
     if (timeframe === 'Today') {
-      if (Array.isArray(relevantReadings) && relevantReadings.length > 0) {
-        const todayItems = relevantReadings
-          .filter(r => {
-            const d = new Date(r.timestamp);
-            return !isNaN(d.getTime()) && d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) === todayStr;
-          })
-          .reverse();
-        if (todayItems.length > 0) {
-          const sampled = sampleData(todayItems, 250);
-          return sampled.map(r => formatTelemetryPoint(r, metricType, 'time'));
-        }
+      if (allTargetsInactive || !Array.isArray(relevantReadings) || relevantReadings.length === 0) {
+        return [];
       }
-      const points = [];
-      const curHour = new Date().getHours();
-      for (let h = Math.max(0, curHour - 11); h <= curHour; h++) {
-        const ampm = h >= 12 ? 'PM' : 'AM';
-        const displayH = h % 12 === 0 ? 12 : h % 12;
-        const timeLabel = `${String(displayH).padStart(2, '0')}:00 ${ampm}`;
-        let val = baseVal;
-        if (metricType === 'water') val = Math.max(5, Math.min(100, Math.round(baseVal + ((h % 3) - 1) * 3)));
-        else if (metricType === 'usage') val = Math.max(2, Math.round((baseVal || 30) / 10));
-        else val = Math.round((baseVal + ((h % 4) - 1.5) * 0.5) * 10) / 10;
-        points.push({ date: timeLabel, time: timeLabel, value: val, odour: val, nh3: baseLiveValues.nh3 || 825, h2s: baseLiveValues.h2s || 1055 });
-      }
-      return points;
+      const todayItems = relevantReadings
+        .filter(r => {
+          const d = new Date(r.timestamp);
+          return !isNaN(d.getTime()) && d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) === todayStr;
+        })
+        .reverse();
+      if (todayItems.length === 0) return [];
+      const sampled = sampleData(todayItems, 250);
+      return sampled.map(r => formatTelemetryPoint(r, metricType, 'time'));
     }
 
-    // 3. Yesterday View (All readings belonging to yesterday from 2:15 PM onwards)
+    // 3. Yesterday View (All readings belonging to yesterday)
     if (timeframe === 'Yesterday') {
-      if (Array.isArray(relevantReadings) && relevantReadings.length > 0) {
-        const yesterdayItems = relevantReadings
-          .filter(r => {
-            const d = new Date(r.timestamp);
-            return !isNaN(d.getTime()) && d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) === yesterdayStr;
-          })
-          .reverse();
-        if (yesterdayItems.length > 0) {
-          const sampled = sampleData(yesterdayItems, 250);
-          return sampled.map(r => formatTelemetryPoint(r, metricType, 'full'));
-        }
+      if (!Array.isArray(relevantReadings) || relevantReadings.length === 0) {
+        return [];
       }
-      const points = [];
-      for (let h = 8; h <= 20; h += 2) {
-        const ampm = h >= 12 ? 'PM' : 'AM';
-        const displayH = h % 12 === 0 ? 12 : h % 12;
-        const timeLabel = `${yesterdayStr} ${String(displayH).padStart(2, '0')}:00 ${ampm}`;
-        let val = baseVal;
-        if (metricType === 'water') val = Math.max(5, Math.min(100, Math.round(baseVal + ((h % 3) - 1) * 2)));
-        else if (metricType === 'usage') val = Math.max(3, Math.round((baseVal || 30) / 8));
-        else val = Math.round((baseVal + ((h % 3) - 1) * 0.4) * 10) / 10;
-        points.push({ date: timeLabel, time: timeLabel, value: val, odour: val, nh3: baseLiveValues.nh3 || 825, h2s: baseLiveValues.h2s || 1055 });
-      }
-      return points;
+      const yesterdayItems = relevantReadings
+        .filter(r => {
+          const d = new Date(r.timestamp);
+          return !isNaN(d.getTime()) && d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) === yesterdayStr;
+        })
+        .reverse();
+      if (yesterdayItems.length === 0) return [];
+      const sampled = sampleData(yesterdayItems, 250);
+      return sampled.map(r => formatTelemetryPoint(r, metricType, 'full'));
     }
 
-    // 4. 2D / All View (Full continuous timeline from yesterday 2:15 PM to right now)
+    // 4. 2D / All View (Full continuous real telemetry timeline)
     if (timeframe === '2D') {
-      if (Array.isArray(relevantReadings) && relevantReadings.length > 0) {
-        const allItems = [...relevantReadings].reverse();
-        const sampled = sampleData(allItems, 300);
-        return sampled.map(r => formatTelemetryPoint(r, metricType, 'full'));
+      if (!Array.isArray(relevantReadings) || relevantReadings.length === 0) {
+        return [];
       }
-      const points = [];
-      const spans = [
-        `${yesterdayStr} 09:00 AM`, `${yesterdayStr} 01:00 PM`, `${yesterdayStr} 05:00 PM`, `${yesterdayStr} 09:00 PM`,
-        `${todayStr} 08:00 AM`, `${todayStr} 11:00 AM`, `${todayStr} 02:00 PM`, `${todayStr} 05:00 PM`
-      ];
-      spans.forEach((lbl, idx) => {
-        let val = baseVal;
-        if (metricType === 'water') val = Math.max(5, Math.min(100, Math.round(baseVal + ((idx % 3) - 1) * 3)));
-        else if (metricType === 'usage') val = Math.max(5, Math.round((baseVal || 40) / 8) + (idx % 3));
-        else val = Math.round((baseVal + ((idx % 3) - 1) * 0.5) * 10) / 10;
-        points.push({ date: lbl, time: lbl, value: val, odour: val, nh3: baseLiveValues.nh3 || 825, h2s: baseLiveValues.h2s || 1055 });
-      });
-      return points;
+      const allItems = [...relevantReadings].reverse();
+      const sampled = sampleData(allItems, 300);
+      return sampled.map(r => formatTelemetryPoint(r, metricType, 'full'));
     }
 
-    // 5. Weekly View (Last 7 Days)
+    // 5. Weekly View (Last 7 Days from real DB history)
     if (timeframe === 'Weekly') {
-      let slice = [];
-      if (Array.isArray(rawHistory) && rawHistory.length >= 7) {
-        slice = rawHistory.slice(-7);
-      } else if (Array.isArray(rawHistory) && rawHistory.length > 0) {
-        slice = rawHistory;
-      } else {
-        const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-        slice = days.map((day, idx) => {
-          const offset = ((idx * 3) % 5) - 2;
-          let val = baseVal;
-          if (metricType === 'temp') {
-            val = Math.round((baseVal + offset * 0.3) * 10) / 10;
-          } else if (metricType === 'water') {
-            val = Math.max(5, Math.min(100, Math.round(baseVal + offset * 3)));
-          } else if (metricType === 'usage') {
-            val = (!baseVal || baseVal <= 0) ? 25 : Math.max(10, baseVal + offset * 4);
-          } else {
-            val = Math.max(50, Math.round(baseVal + offset * 35));
-          }
-          return { date: day, value: val };
-        });
-      }
-
+      if (scopedHistory.length === 0) return [];
+      const slice = scopedHistory.some(r => r.dateYmd)
+        ? scopedHistory.filter(r => !r.dateYmd || r.dateYmd >= past6Ymd)
+        : scopedHistory.slice(-7);
+      if (slice.length === 0) return [];
       if (metricType === 'odour') {
-        return slice.map((item, idx) => {
-          const val = Number(item.odour ?? item.value) || (baseLiveValues.odour || 1078);
-          const nh3Val = Number(item.nh3) || Math.round((baseLiveValues.nh3 || 825) + (((idx * 7) % 5) - 2) * 35);
-          const h2sVal = Number(item.h2s) || Math.round((baseLiveValues.h2s || 1055) - (((idx * 7) % 5) - 2) * 28);
-          return {
-            ...item,
-            value: val,
-            odour: val,
-            nh3: nh3Val,
-            h2s: h2sVal
-          };
+        return slice.map((item) => {
+          const val = Number(item.odour ?? item.value) || 0;
+          const nh3Val = Number(item.nh3) || 0;
+          const h2sVal = Number(item.h2s) || 0;
+          return { ...item, value: val, odour: val, nh3: nh3Val, h2s: h2sVal };
         });
       }
       return slice;
     }
 
-    // 6. Monthly View (Last 30 Days)
+    // 6. Monthly View (Last 30 Days from real DB history)
     if (timeframe === 'Monthly') {
-      const days30 = [];
-      const baseD = new Date();
-      for (let i = 6; i >= 0; i--) {
-        const d = new Date(baseD);
-        d.setDate(baseD.getDate() - i * 5);
-        const dayLabel = d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
-        const wave = Math.sin((6 - i) * 1.15);
-        let val = baseVal;
-        if (metricType === 'temp') {
-          val = Math.round((baseVal + wave * 1.8) * 10) / 10;
-        } else if (metricType === 'water') {
-          val = Math.max(5, Math.min(100, Math.round(baseVal + wave * 6)));
-        } else if (metricType === 'usage') {
-          val = Math.max(20, Math.round((baseVal || 35) + wave * 12));
-        } else {
-          val = Math.max(100, Math.round(baseVal + wave * 140));
-        }
-
-        if (metricType === 'odour') {
-          const nh3Val = Math.max(50, Math.round((baseLiveValues.nh3 || 825) + wave * 95));
-          const h2sVal = Math.max(50, Math.round((baseLiveValues.h2s || 1055) - wave * 80));
-          days30.push({ date: dayLabel, value: val, odour: val, nh3: nh3Val, h2s: h2sVal });
-        } else {
-          days30.push({ date: dayLabel, value: val });
-        }
+      if (scopedHistory.length === 0) return [];
+      const slice = scopedHistory.some(r => r.dateYmd)
+        ? scopedHistory.filter(r => !r.dateYmd || r.dateYmd >= past29Ymd)
+        : scopedHistory.slice(-30);
+      if (slice.length === 0) return [];
+      if (metricType === 'odour') {
+        return slice.map((item) => {
+          const val = Number(item.odour ?? item.value) || 0;
+          const nh3Val = Number(item.nh3) || 0;
+          const h2sVal = Number(item.h2s) || 0;
+          return { ...item, value: val, odour: val, nh3: nh3Val, h2s: h2sVal };
+        });
       }
-      return days30;
+      return slice;
     }
 
-    // 7. Financial Year (FY: Apr to Mar)
+    // 7. Financial Year (FY: aggregate real DB history by month)
     if (timeframe === 'FY') {
+      if (scopedHistory.length === 0) return [];
       const fyMonths = ['Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec', 'Jan', 'Feb', 'Mar'];
-      const seasonalFactors = [-0.08, -0.04, 0.05, 0.08, 0.02, -0.05, 0.04, 0.09, 0.03, -0.06, -0.02, 0.07];
-      return fyMonths.map((m, idx) => {
-        const factor = seasonalFactors[idx];
-        let val = baseVal;
-        if (metricType === 'temp') {
-          const tempShift = [2.5, 4.0, 3.5, 1.0, 0.5, 0.0, -1.0, -2.5, -4.0, -4.5, -2.0, 1.0][idx];
-          val = Math.round((baseVal + tempShift) * 10) / 10;
-        } else if (metricType === 'water') {
-          val = Math.max(10, Math.min(100, Math.round(baseVal * (1 + factor * 0.1))));
-        } else if (metricType === 'usage') {
-          val = Math.max(40, Math.round((baseVal || 30) * 15 * (1 + factor)));
-        } else {
-          val = Math.max(100, Math.round(baseVal * (1 + factor)));
-        }
-
-        if (metricType === 'odour') {
-          const nh3Val = Math.max(50, Math.round((baseLiveValues.nh3 || 825) * (1 + factor * 0.8)));
-          const h2sVal = Math.max(50, Math.round((baseLiveValues.h2s || 1055) * (1 - factor * 0.7)));
-          return { date: m, value: val, odour: val, nh3: nh3Val, h2s: h2sVal };
-        }
-        return { date: m, value: val };
+      const buckets = {};
+      scopedHistory.forEach((item) => {
+        const mMatch = String(item.date || '').match(/(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)/i);
+        const mKey = mMatch ? (mMatch[1].charAt(0).toUpperCase() + mMatch[1].slice(1).toLowerCase()) : todayDate.toLocaleDateString('en-GB', { month: 'short' });
+        if (!buckets[mKey]) buckets[mKey] = { count: 0, val: 0, nh3: 0, h2s: 0 };
+        buckets[mKey].count += 1;
+        buckets[mKey].val += Number(item.odour ?? item.value) || 0;
+        buckets[mKey].nh3 += Number(item.nh3) || 0;
+        buckets[mKey].h2s += Number(item.h2s) || 0;
       });
+      return fyMonths
+        .filter((m) => buckets[m])
+        .map((m) => {
+          const b = buckets[m];
+          const val = Math.round((b.val / b.count) * 10) / 10;
+          if (metricType === 'odour') {
+            return {
+              date: m,
+              value: val,
+              odour: val,
+              nh3: Math.round(b.nh3 / b.count),
+              h2s: Math.round(b.h2s / b.count)
+            };
+          }
+          return { date: m, value: val };
+        });
     }
 
-    if (metricType === 'odour' && Array.isArray(rawHistory)) {
-      return rawHistory.map((item, idx) => {
-        const val = item.value ?? baseVal;
-        const nh3Val = item.nh3 ?? (baseLiveValues.nh3 || 825);
-        const h2sVal = item.h2s ?? (baseLiveValues.h2s || 1055);
+    if (metricType === 'odour') {
+      return scopedHistory.map((item) => {
+        const val = Number(item.odour ?? item.value) || 0;
+        const nh3Val = Number(item.nh3) || 0;
+        const h2sVal = Number(item.h2s) || 0;
         return { ...item, value: val, odour: val, nh3: nh3Val, h2s: h2sVal };
       });
     }
-    return rawHistory || [];
+    return scopedHistory;
   };
+
+  const activeSmokeMachine = selectedMachine !== 'All'
+    ? machines.find(m => m.name === selectedMachine || String(m.id) === String(selectedMachine))
+    : null;
+  const smokeWarnLimit = Number(activeSmokeMachine?.smoke_limit_low ?? activeSmokeMachine?.smokeLimitLow ?? 100) || 100;
+  const smokeDangerLimit = Number(activeSmokeMachine?.smoke_limit_danger ?? activeSmokeMachine?.smokeLimitDanger ?? 300) || 300;
 
   const displayedTempData = getTimeframeData('temp', chartTimeframes.temp, tempData, baseLiveValues.temp);
   const displayedHumidityData = getTimeframeData('humidity', chartTimeframes.humidity, humidityData, baseLiveValues.hum);
   const displayedOdourData = getTimeframeData('odour', chartTimeframes.odour, odourData, baseLiveValues.odour);
+  const displayedSmokeData = getTimeframeData('smoke', chartTimeframes.smoke, smokeData, baseLiveValues.smoke ?? 0);
   const displayedWaterData = getTimeframeData('water', chartTimeframes.water, waterData, baseLiveValues.water);
   const displayedUsageData = getTimeframeData('usage', chartTimeframes.usage, usageData, baseLiveValues.visits);
 
@@ -1191,6 +1335,7 @@ const Analysis = () => {
   const tempStats = calcStats(displayedTempData, 'value');
   const humStats = calcStats(displayedHumidityData, 'value');
   const odourStats = calcStats(displayedOdourData, 'value');
+  const smokeStats = calcStats(displayedSmokeData, 'value');
   const waterStats = calcStats(displayedWaterData, 'value');
   const usageStats = calcStats(displayedUsageData, 'value');
   const displayedUsageTotal = (displayedUsageData || []).reduce((a, b) => a + (Number(b.value) || 0), 0);
@@ -1260,6 +1405,24 @@ const Analysis = () => {
             { y: 70, stroke: '#ef4444', label: 'Alert Threshold (70 PPM)' }
           ]
         };
+      case 'smoke':
+        return {
+          title: 'Smoke Sensor Levels (PPM)',
+          subtitle: getTimeframeSubtitle(chartTimeframes.smoke, 'Smoke & Particulate Detection in PPM'),
+          icon: <Flame size={22} color="#ef4444" />,
+          color: '#ef4444',
+          gradientId: 'modalSmokeGrad',
+          data: displayedSmokeData,
+          yDomain: [0, 'auto'],
+          yUnit: ' PPM',
+          allowDecimals: false,
+          stats: smokeStats,
+          benchmark: `Safe < ${smokeWarnLimit} PPM | Alert >= ${smokeDangerLimit} PPM`,
+          referenceLines: [
+            { y: smokeDangerLimit, stroke: '#ef4444', label: `Danger Alert (${smokeDangerLimit} PPM)` },
+            { y: smokeWarnLimit, stroke: '#f59e0b', label: `Warning Baseline (${smokeWarnLimit} PPM)` }
+          ]
+        };
       case 'water':
         return {
           title: 'Water Level Performance',
@@ -1310,6 +1473,7 @@ const Analysis = () => {
         'graph-card-temp',
         'graph-card-humidity',
         'graph-card-odour',
+        'graph-card-smoke',
         'graph-card-water',
         'graph-card-usage'
       ];
@@ -1432,7 +1596,7 @@ const Analysis = () => {
   };
 
   return (
-    <div style={{ padding: '0.5rem 2rem 2.5rem 2rem', animation: 'fadeIn 0.4s ease-in', maxWidth: '1440px', margin: '0 auto', color: 'var(--text-primary)' }}>
+    <div className="responsive-page" style={{ padding: '0.5rem 2rem 2.5rem 2rem', animation: 'fadeIn 0.4s ease-in', maxWidth: '1440px', margin: '0 auto', color: 'var(--text-primary)' }}>
 
       {/* Print Specific CSS */}
       <style>{`
@@ -1481,7 +1645,7 @@ const Analysis = () => {
       />
 
       {/* Header & Export Action */}
-      <div className="no-print" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
+      <div className="no-print page-header-row" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
         <div>
           <h1 style={{ fontSize: '1.75rem', fontWeight: '800', color: 'var(--text-primary)', margin: 0, display: 'flex', alignItems: 'center', gap: '0.6rem', letterSpacing: '-0.3px' }}>
             Graphical Analytics
@@ -1518,7 +1682,7 @@ const Analysis = () => {
 
       {/* Top Filter Controls */}
       <div className="no-print" style={{ background: 'var(--surface-bg)', border: '1px solid var(--border-color)', borderRadius: '12px', padding: '1.25rem 1.5rem', marginBottom: '1.75rem', boxShadow: '0 2px 6px rgba(0,0,0,0.02)' }}>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1.25rem', marginBottom: '1.25rem' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: '1.25rem', marginBottom: '1.25rem' }}>
           <div>
             <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '700', color: 'var(--text-secondary)', marginBottom: '0.4rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>OMC</label>
             {(isOmcAdmin || isRoUser) ? (
@@ -1615,7 +1779,7 @@ const Analysis = () => {
         <div className="analysis-filters-dates-grid" style={{ display: 'grid', gridTemplateColumns: filterType === 'Financial Year' ? '1fr 1fr 1fr auto' : '1fr 1fr 1fr 1fr auto', gap: '1.25rem', alignItems: 'flex-end' }}>
           <div>
             <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '700', color: 'var(--text-secondary)', marginBottom: '0.4rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Filter Type</label>
-            <div style={{ display: 'flex', gap: '1.25rem', padding: '0.5rem 0' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem 1.25rem', padding: '0.5rem 0' }}>
               <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', cursor: 'pointer', color: 'var(--text-primary)', fontSize: '0.88rem', fontWeight: '500' }}>
                 <input type="radio" name="filterType" checked={filterType === 'Financial Year'} onChange={() => setFilterType('Financial Year')} />
                 Financial Year
@@ -1682,6 +1846,7 @@ const Analysis = () => {
                   temp: val,
                   humidity: val,
                   odour: val,
+                  smoke: val,
                   water: val,
                   usage: val
                 });
@@ -1712,9 +1877,9 @@ const Analysis = () => {
       </div>
 
       {/* SHARE MARKET TICKER BAR (Live Summary Strip) */}
-      <div className="no-print" style={{
+      <div className="no-print stat-cards-grid" style={{
         display: 'grid',
-        gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
+        gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 210px), 1fr))',
         gap: '0.85rem',
         marginBottom: '1.75rem'
       }}>
@@ -1794,6 +1959,22 @@ const Analysis = () => {
             </div>
             <div style={{ fontSize: '0.7rem', color: isWaterAlert(baseLiveValues.water) ? '#ef4444' : '#10b981', fontWeight: '700' }}>
               {isWaterAlert(baseLiveValues.water) ? '⚠️ Refill Warning' : '🟢 Reservoir High & Safe'}
+            </div>
+          </div>
+        </div>
+
+        {/* Live Smoke */}
+        <div style={{ background: 'var(--surface-bg)', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '0.85rem 1rem', display: 'flex', alignItems: 'center', gap: '0.85rem', boxShadow: '0 2px 4px rgba(0,0,0,0.02)' }}>
+          <div style={{ padding: '0.6rem', borderRadius: '8px', background: (Number(baseLiveValues.smoke ?? 0) >= smokeDangerLimit) ? 'rgba(239, 68, 68, 0.14)' : 'rgba(249, 115, 22, 0.12)', color: (Number(baseLiveValues.smoke ?? 0) >= smokeDangerLimit) ? '#ef4444' : '#ea580c' }}>
+            <Flame size={20} />
+          </div>
+          <div>
+            <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', fontWeight: '600', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Live Smoke</div>
+            <div style={{ fontSize: '1.15rem', fontWeight: '800', color: (Number(baseLiveValues.smoke ?? 0) >= smokeDangerLimit) ? '#ef4444' : (Number(baseLiveValues.smoke ?? 0) >= smokeWarnLimit ? '#f59e0b' : '#10b981') }}>
+              {Number(baseLiveValues.smoke ?? 0)} <span style={{ fontSize: '0.75rem', fontWeight: '600' }}>PPM</span>
+            </div>
+            <div style={{ fontSize: '0.7rem', color: (Number(baseLiveValues.smoke ?? 0) >= smokeDangerLimit) ? '#ef4444' : (Number(baseLiveValues.smoke ?? 0) >= smokeWarnLimit ? '#d97706' : '#059669'), fontWeight: '700' }}>
+              {(Number(baseLiveValues.smoke ?? 0) >= smokeDangerLimit) ? `🚨 Smoke Detected (>=${smokeDangerLimit})` : (Number(baseLiveValues.smoke ?? 0) >= smokeWarnLimit ? `⚠️ Elevated (>=${smokeWarnLimit})` : `🟢 Clear Air (<${smokeWarnLimit} PPM)`)}
             </div>
           </div>
         </div>
@@ -2150,7 +2331,126 @@ const Analysis = () => {
           </div>
         </div>
 
-        {/* 4. WATER LOW ALERTS AREA GRAPH */}
+        {/* 4. SMOKE SENSOR TELEMETRY AREA GRAPH */}
+        <div 
+          className="graph-card" 
+          id="graph-card-smoke" 
+          onClick={() => setFullscreenGraph('smoke')}
+          title="Click to view Fullscreen TradingView Chart"
+          style={{ 
+            background: 'var(--surface-bg)', 
+            padding: '1.25rem 1.4rem', 
+            borderRadius: '14px', 
+            border: '1px solid var(--border-color)', 
+            boxShadow: '0 4px 10px rgba(0,0,0,0.03)',
+            cursor: 'pointer',
+            transition: 'transform 0.15s ease, box-shadow 0.15s ease',
+            position: 'relative',
+            overflow: 'hidden'
+          }}
+        >
+          {/* Header Strip */}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.85rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.75rem' }}>
+              <div style={{ padding: '0.5rem', borderRadius: '10px', background: smokeStats.current >= smokeDangerLimit ? 'rgba(239, 68, 68, 0.14)' : 'rgba(249, 115, 22, 0.12)', color: smokeStats.current >= smokeDangerLimit ? '#ef4444' : '#ea580c', marginTop: '2px' }}>
+                <Flame size={20} />
+              </div>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+                  <h3 style={{ fontSize: '1.05rem', color: 'var(--text-primary)', fontWeight: '800', margin: 0 }}>
+                    Smoke Sensor
+                  </h3>
+                  <span style={{ fontSize: '1.45rem', fontWeight: '800', color: smokeStats.current >= smokeDangerLimit ? '#ef4444' : (smokeStats.current >= smokeWarnLimit ? '#f59e0b' : '#10b981'), letterSpacing: '-0.4px' }}>
+                    {smokeStats.current} <span style={{ fontSize: '0.8rem', fontWeight: '600' }}>PPM</span>
+                  </span>
+                  <span style={{ 
+                    fontSize: '0.72rem', 
+                    fontWeight: '700', 
+                    padding: '0.15rem 0.55rem', 
+                    borderRadius: '12px', 
+                    background: smokeStats.current >= smokeDangerLimit ? 'rgba(239, 68, 68, 0.12)' : (smokeStats.current >= smokeWarnLimit ? 'rgba(245, 158, 11, 0.12)' : 'rgba(16, 185, 129, 0.12)'),
+                    color: smokeStats.current >= smokeDangerLimit ? '#dc2626' : (smokeStats.current >= smokeWarnLimit ? '#d97706' : '#059669')
+                  }}>
+                    {smokeStats.current >= smokeDangerLimit ? `🚨 Smoke Alert (>=${smokeDangerLimit})` : (smokeStats.current >= smokeWarnLimit ? `⚠️ Elevated (>=${smokeWarnLimit})` : `🟢 Clear (<${smokeWarnLimit} PPM)`)}
+                  </span>
+                </div>
+
+                {/* Stock Ticker Strip */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '0.25rem', flexWrap: 'wrap' }}>
+                  <span>Min: <strong style={{ color: 'var(--text-primary)' }}>{smokeStats.min} PPM</strong></span>
+                  <span>•</span>
+                  <span>Max: <strong style={{ color: 'var(--text-primary)' }}>{smokeStats.max} PPM</strong></span>
+                  <span>•</span>
+                  <span>Avg: <strong style={{ color: 'var(--text-primary)' }}>{smokeStats.avg} PPM</strong></span>
+                  <span>•</span>
+                  <span style={{ color: smokeStats.change <= 0 ? '#10b981' : '#ef4444', fontWeight: '700', display: 'flex', alignItems: 'center', gap: '0.15rem' }}>
+                    {smokeStats.change >= 0 ? <TrendingUp size={12} /> : <TrendingDown size={12} />}
+                    {smokeStats.change >= 0 ? `+${smokeStats.change}` : smokeStats.change} PPM ({smokeStats.changePct}%)
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+              {renderTimeframePills('smoke', '#ef4444')}
+              <button
+                onClick={(e) => { e.stopPropagation(); setFullscreenGraph('smoke'); }}
+                title="Fullscreen"
+                style={{ background: 'transparent', border: 'none', cursor: 'pointer', padding: '0.3rem', borderRadius: '6px', color: 'var(--text-secondary)' }}
+              >
+                <Maximize2 size={16} />
+              </button>
+            </div>
+          </div>
+
+          {/* Area Chart with Brush Scroller */}
+          <div style={{ height: '245px', width: '100%' }}>
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={displayedSmokeData} margin={{ top: 15, right: 10, left: -20, bottom: 0 }}>
+                <defs>
+                  <linearGradient id="smokeGradient" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#ef4444" stopOpacity={0.35} />
+                    <stop offset="95%" stopColor="#ef4444" stopOpacity={0.02} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border-color)" opacity={0.5} />
+                <XAxis dataKey="date" axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: 'var(--text-secondary)' }} />
+                <YAxis domain={[0, 'auto']} unit=" PPM" axisLine={false} tickLine={false} tick={{ fontSize: 10.5, fill: 'var(--text-secondary)' }} />
+                <RechartsTooltip content={<StockTooltip unit=" PPM" metricName="Smoke Level" benchmark={`Alert >= ${smokeDangerLimit} PPM`} />} />
+                
+                {/* Threshold Lines */}
+                <ReferenceLine y={smokeDangerLimit} stroke="#ef4444" strokeDasharray="4 4" strokeWidth={1} label={{ value: `🚨 Danger ${smokeDangerLimit} PPM`, position: 'insideTopRight', fill: '#ef4444', fontSize: 10, fontWeight: 700 }} />
+                <ReferenceLine y={smokeWarnLimit} stroke="#f59e0b" strokeDasharray="4 4" strokeWidth={1} strokeOpacity={0.7} label={{ value: `⚠️ Warn ${smokeWarnLimit} PPM`, position: 'insideBottomRight', fill: '#f59e0b', fontSize: 10, fontWeight: 600 }} />
+
+                <Area
+                  type="monotone"
+                  dataKey="value"
+                  stroke="#ef4444"
+                  strokeWidth={2.5}
+                  fillOpacity={1}
+                  fill="url(#smokeGradient)"
+                  dot={{ r: 2.5, fill: '#ef4444', stroke: '#ffffff', strokeWidth: 1.5 }}
+                  activeDot={{ r: 6, fill: '#dc2626', stroke: '#ffffff', strokeWidth: 2 }}
+                />
+
+                {displayedSmokeData.length > 20 && (
+                  <Brush 
+                    dataKey="date" 
+                    height={22} 
+                    stroke="#ef4444" 
+                    fill="rgba(239, 68, 68, 0.04)" 
+                    travellerWidth={8} 
+                    tick={false}
+                    startIndex={displayedSmokeData.length > 50 ? Math.max(0, displayedSmokeData.length - 50) : 0}
+                    endIndex={displayedSmokeData.length > 0 ? displayedSmokeData.length - 1 : 0}
+                  />
+                )}
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+
+        {/* 5. WATER LOW ALERTS AREA GRAPH */}
         <div 
           className="graph-card" 
           id="graph-card-water" 
@@ -2315,7 +2615,7 @@ const Analysis = () => {
                     chartTimeframes.usage === '1H' ? 'Last 1 Hour' :
                     chartTimeframes.usage === 'Today' ? "Today's Timeline" :
                     chartTimeframes.usage === 'Yesterday' ? "Yesterday's Timeline" :
-                    chartTimeframes.usage === '2D' ? '2-Day Timeline' :
+                    chartTimeframes.usage === '2D' ? 'All Usage Timeline' :
                     chartTimeframes.usage === 'Monthly' ? 'Last 30 Days' :
                     chartTimeframes.usage === 'FY' ? 'Financial Year' : 'Last 7 Days'
                   }</strong></span>
@@ -2402,6 +2702,7 @@ const Analysis = () => {
             }}
           >
             <div 
+              className="modal-fullscreen-card"
               onClick={(e) => e.stopPropagation()}
               style={{
                 background: 'var(--surface-bg)',

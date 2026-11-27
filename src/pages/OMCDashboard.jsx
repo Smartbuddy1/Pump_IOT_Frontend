@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { 
-  MapPin, Cpu, Bell, TrendingUp, ArrowRight, Users, Droplets, Thermometer, Wind, CloudRain, AlertTriangle, CheckCircle, MessageSquare
+  MapPin, Cpu, Bell, TrendingUp, ArrowRight, Users, Droplets, Thermometer, Wind, CloudRain, AlertTriangle, CheckCircle, MessageSquare, Flame
 } from 'lucide-react';
 import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -134,6 +134,7 @@ const OMCDashboard = () => {
             live_odour: data.odour || m.live_odour,
             live_nh3: data.nh3 || m.live_nh3,
             live_h2s: data.h2s || m.live_h2s,
+            live_smoke: data.smoke ?? m.live_smoke,
             status: 'Running'
           };
         }
@@ -421,14 +422,15 @@ const OMCDashboard = () => {
   ];
 
   return (
-    <div style={{ padding: '0.5rem 2rem 2rem 2rem', animation: 'fadeIn 0.5s ease-in', maxWidth: '1400px', margin: '0 auto', color: 'var(--text-primary)' }}>
+    <div className="responsive-page" style={{ padding: '0.5rem 2rem 2rem 2rem', animation: 'fadeIn 0.5s ease-in', maxWidth: '1400px', margin: '0 auto', color: 'var(--text-primary)' }}>
       {/* Header */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2rem', flexWrap: 'wrap', gap: '1rem' }}>
-        <div>
-          <h1 style={{ fontSize: '2rem', fontWeight: 'bold', margin: '0', color: 'var(--text-primary)', letterSpacing: '-0.02em' }}>
-            OMC <span style={{ color: '#3b82f6' }}>Dashboard</span>
-          </h1>
-        </div>
+      <div style={{ marginBottom: '2rem' }}>
+        <h1 style={{ fontSize: '2rem', fontWeight: 'bold', margin: '0 0 0.5rem 0', color: 'var(--text-primary)', letterSpacing: '-0.02em' }}>
+          Welcome to <span style={{ color: '#3b82f6' }}>Dashboard</span>
+        </h1>
+        <p style={{ color: 'var(--text-secondary)', margin: 0, fontSize: '1.05rem', fontWeight: '400' }}>
+          Hello {user?.role || 'OMC Admin'}, here is your system overview.
+        </p>
       </div>
 
 
@@ -486,7 +488,7 @@ const OMCDashboard = () => {
       {/* Quick Actions */}
       <div style={{ marginBottom: '2rem' }}>
         <h2 style={{ fontSize: '1.25rem', fontWeight: 'bold', color: 'var(--text-primary)', margin: '0 0 1.5rem 0' }}>OMC Quick Actions</h2>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: '1.5rem' }}>
+        <div className="quick-actions-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: '1.5rem' }}>
           {quickActions.map((action, idx) => (
             <Link to={action.link} key={idx} style={{ textDecoration: 'none', color: 'inherit' }}>
               <div style={{ 
@@ -532,8 +534,8 @@ const OMCDashboard = () => {
       <div className="charts-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 380px), 1fr))', gap: '1.5rem', marginBottom: '2rem' }}>
         
         {/* Daily Footfall Trends */}
-        <div className="glass-panel" style={{ padding: '1.5rem', flex: '1', minWidth: 'min(100%, 300px)' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
+        <div className="glass-panel" style={{ padding: '1.5rem', flex: '1', minWidth: 0 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '0.5rem' }}>
             <div>
               <h3 style={{ fontSize: '1.125rem', fontWeight: 'bold', margin: '0 0 0.25rem 0', display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--text-primary)' }}>
                 <Users color="#3b82f6" size={20} />
@@ -567,8 +569,8 @@ const OMCDashboard = () => {
         </div>
 
         {/* Machine Status */}
-        <div className="glass-panel" style={{ padding: '1.5rem', flex: '1', minWidth: 'min(100%, 300px)' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
+        <div className="glass-panel" style={{ padding: '1.5rem', flex: '1', minWidth: 0 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '0.5rem' }}>
             <div>
               <h3 style={{ fontSize: '1.125rem', fontWeight: 'bold', margin: '0 0 0.25rem 0', color: 'var(--text-primary)' }}>
                 Machine Status Distribution
@@ -598,7 +600,7 @@ const OMCDashboard = () => {
             </div>
           </Link>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(100px, 1fr))', gap: '0.65rem' }}>
+          <div className="responsive-status-boxes">
             {statusSummaryBoxes.map((item, idx) => (
               <Link
                 key={idx}
@@ -680,7 +682,7 @@ const OMCDashboard = () => {
             <p style={{ margin: '0.25rem 0 0 0', fontSize: '0.875rem' }}>All machines and sensors under your ROs are reporting normal status.</p>
           </div>
         ) : (
-          <div style={{ overflowX: 'auto' }}>
+          <div className="table-scroll-wrap">
             <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.875rem' }}>
               <thead>
                 <tr style={{ borderBottom: '1px solid var(--border-color)', color: 'var(--text-secondary)' }}>
@@ -699,10 +701,12 @@ const OMCDashboard = () => {
                   const isTemp = alert.type === 'Temperature';
                   const isOdour = alert.type === 'Odour';
                   const isHumid = alert.type === 'Humidity';
+                  const isSmoke = alert.type === 'Smoke';
                   const typeIcon = isWater ? <Droplets size={16} color="#3b82f6" /> :
                                    isTemp ? <Thermometer size={16} color="#f97316" /> :
                                    isOdour ? <Wind size={16} color="#8b5cf6" /> :
                                    isHumid ? <CloudRain size={16} color="#0ea5e9" /> :
+                                   isSmoke ? <Flame size={16} color="#ef4444" /> :
                                    <AlertTriangle size={16} color="#ef4444" />;
 
                   const severityColor = (alert.severity === 'Danger' || alert.severity === 'Critical' || alert.severity === 'High') ? '#ef4444' :

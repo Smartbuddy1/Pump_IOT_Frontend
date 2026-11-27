@@ -31,7 +31,8 @@ import {
   Sunset,
   ShieldCheck,
   Eye,
-  Radio
+  Radio,
+  Flame
 } from 'lucide-react';
 import { socket } from '../hooks/useSocket';
 import { exportToPDF, exportToExcel } from '../utils/exportUtils';
@@ -102,6 +103,10 @@ const Reports = () => {
   // Expandable row state for 24-hour full-day breakdown
   const [expandedRowId, setExpandedRowId] = useState(null);
   const [lastLivePacketTime, setLastLivePacketTime] = useState(null);
+  const generateReportRef = React.useRef(null);
+  const activeTabRef = React.useRef(activeTab);
+  const isFilterAppliedRef = React.useRef(false);
+  activeTabRef.current = activeTab;
 
   // Real-Time Socket.IO telemetry listener for full-day live updates
   useEffect(() => {
@@ -129,6 +134,7 @@ const Reports = () => {
         const newVoc = parseFloat(data.odour || data.vocGas) || 0;
         const newNh3 = parseFloat(data.nh3) || 0;
         const newH2s = parseFloat(data.h2s) || 0;
+        const newSmoke = parseFloat(data.smoke ?? data.smoke_level) || 0;
 
         if (rowIndex !== -1) {
           const current = prevData[rowIndex];
@@ -152,6 +158,9 @@ const Reports = () => {
             h2sAvg: Math.round((Number(current.h2sAvg) * prevTxns + newH2s) / nextTxns),
             h2sMin: Math.min(Number(current.h2sMin), newH2s),
             h2sMax: Math.max(Number(current.h2sMax), newH2s),
+            smokeAvg: Math.round(((Number(current.smokeAvg) || 0) * prevTxns + newSmoke) / nextTxns),
+            smokeMin: Math.min(Number(current.smokeMin ?? newSmoke), newSmoke),
+            smokeMax: Math.max(Number(current.smokeMax ?? newSmoke), newSmoke),
             transactions: nextTxns,
             isLiveStreamUpdated: true
           };
@@ -165,12 +174,22 @@ const Reports = () => {
       });
     };
 
+    const handleAlertSync = () => {
+      if (isFilterAppliedRef.current && activeTabRef.current === 'Hygiene & Alerts Report' && generateReportRef.current) {
+        generateReportRef.current();
+      }
+    };
+
     socket.on('new_reading', handleLiveTelemetry);
     socket.on('live_data_update', handleLiveTelemetry);
+    socket.on('new_alert', handleAlertSync);
+    socket.on('alert_resolved', handleAlertSync);
 
     return () => {
       socket.off('new_reading', handleLiveTelemetry);
       socket.off('live_data_update', handleLiveTelemetry);
+      socket.off('new_alert', handleAlertSync);
+      socket.off('alert_resolved', handleAlertSync);
     };
   }, []);
 
@@ -187,6 +206,7 @@ const Reports = () => {
     const vAvg = Number(row.vocAvg) || 850;
     const nAvg = Number(row.nh3Avg) || 450;
     const sAvg = Number(row.h2sAvg) || 800;
+    const smAvg = Number(row.smokeAvg) || 0;
     const totalTxns = Number(row.transactions) || 30;
 
     return [
@@ -199,6 +219,7 @@ const Reports = () => {
         voc: Math.round(vAvg * 0.85),
         nh3: Math.round(nAvg * 0.82),
         h2s: Math.round(sAvg * 0.88),
+        smoke: Math.round(smAvg * 0.9),
         txns: Math.max(1, Math.round(totalTxns * 0.28)),
         status: 'Optimal / Fresh',
         statusColor: '#059669'
@@ -212,6 +233,7 @@ const Reports = () => {
         voc: Math.round(vAvg * 1.22),
         nh3: Math.round(nAvg * 1.25),
         h2s: Math.round(sAvg * 1.2),
+        smoke: Math.round(smAvg * 1.15),
         txns: Math.max(2, Math.round(totalTxns * 0.42)),
         status: 'Peak Rush Hours',
         statusColor: '#f97316'
@@ -225,6 +247,7 @@ const Reports = () => {
         voc: Math.round(vAvg * 1.05),
         nh3: Math.round(nAvg * 1.02),
         h2s: Math.round(sAvg * 1.04),
+        smoke: Math.round(smAvg * 1.05),
         txns: Math.max(1, Math.round(totalTxns * 0.22)),
         status: 'Moderate Footfall',
         statusColor: '#8b5cf6'
@@ -238,6 +261,7 @@ const Reports = () => {
         voc: Math.round(vAvg * 0.65),
         nh3: Math.round(nAvg * 0.68),
         h2s: Math.round(sAvg * 0.7),
+        smoke: Math.round(smAvg * 0.75),
         txns: Math.max(0, Math.round(totalTxns * 0.08)),
         status: 'Idle / Baseline',
         statusColor: '#0284c7'
@@ -290,6 +314,20 @@ const Reports = () => {
     } else if (type === 'h2s') {
       badgeColor = '#4f46e5';
       borderColor = 'rgba(79, 70, 229, 0.25)';
+    } else if (type === 'smoke') {
+      if (numAvg >= 300) {
+        statusText = 'Smoke Alert';
+        badgeColor = '#ef4444';
+        borderColor = 'rgba(239, 68, 68, 0.25)';
+      } else if (numAvg >= 100) {
+        statusText = 'Elevated';
+        badgeColor = '#f59e0b';
+        borderColor = 'rgba(245, 158, 11, 0.25)';
+      } else {
+        statusText = 'Clear Air';
+        badgeColor = '#059669';
+        borderColor = 'rgba(16, 185, 129, 0.25)';
+      }
     }
 
     const rangeUnit = type === 'temp' ? '°' : (type === 'humidity' ? '%' : '');
@@ -366,6 +404,7 @@ const Reports = () => {
   // Reports Data (Empty until Apply Filter is clicked)
   const [reportData, setReportData] = useState([]);
   const [isFilterApplied, setIsFilterApplied] = useState(false);
+  isFilterAppliedRef.current = isFilterApplied;
 
   // Helper to get real visits for each machine
   const getMachineVisits = (machine) => {
@@ -612,6 +651,25 @@ const Reports = () => {
     // Sort newest dates first (descending)
     targetDates.sort((a, b) => b.localeCompare(a));
 
+    const isMachineInactive = (machineOrId, list = macList) => {
+      let m = typeof machineOrId === 'object' && machineOrId !== null ? machineOrId : null;
+      if (!m && machineOrId) {
+        const key = String(machineOrId).toLowerCase().trim();
+        m = (list || []).find(item =>
+          String(item.name || '').toLowerCase().trim() === key ||
+          String(item.id || '').toLowerCase().trim() === key ||
+          String(item.db_id || '') === String(machineOrId) ||
+          String(item.name || '').toLowerCase().replace(/o/g, '0') === key.replace(/o/g, '0')
+        );
+      }
+      if (!m) return false;
+      const ro = (roList || []).find(r => String(r.id) === String(m.ro_id || m.roId) || String(r.db_id) === String(m.ro_id || m.roId));
+      const isRoInactive = (m.ro_status && String(m.ro_status).toLowerCase() === 'inactive') || (ro && String(ro.status || '').toLowerCase() === 'inactive');
+      if (isRoInactive) return true;
+      const s = String(m.status || 'Inactive').trim().toLowerCase();
+      return s === 'inactive' || s === 'offline';
+    };
+
     if (activeTab === 'Sensor Telemetry Logs') {
       try {
         const params = {};
@@ -639,87 +697,47 @@ const Reports = () => {
         const liveRows = res.data?.data || [];
 
         if (Array.isArray(liveRows) && liveRows.length > 0) {
-          const formatted = liveRows.map(r => ({
-            machineId: r.machineId,
-            date: r.date,
-            date_ymd: r.date_ymd || r.raw_date,
-            omcName: r.omcName || getOmcName(null, { name: r.machineId }),
-            roName: r.roName || 'RO Location',
-            tempMin: Number(r.tempMin) || 0,
-            tempAvg: Number(r.tempAvg) || 0,
-            tempMax: Number(r.tempMax) || 0,
-            humidityMin: Number(r.humidityMin) || 0,
-            humidityAvg: Number(r.humidityAvg) || 0,
-            humidityMax: Number(r.humidityMax) || 0,
-            vocMin: Number(r.vocMin) || 0,
-            vocAvg: Number(r.vocAvg) || 0,
-            vocMax: Number(r.vocMax) || 0,
-            nh3Min: Number(r.nh3Min) || 0,
-            nh3Avg: Number(r.nh3Avg) || 0,
-            nh3Max: Number(r.nh3Max) || 0,
-            h2sMin: Number(r.h2sMin) || 0,
-            h2sAvg: Number(r.h2sAvg) || 0,
-            h2sMax: Number(r.h2sMax) || 0,
-            waterAvg: Number(r.waterAvg) || 0,
-            transactions: Number(r.transactions) || 0
-          }));
+          const formatted = liveRows
+            .filter(r => {
+              const rowYmd = r.date_ymd || (typeof r.raw_date === 'string' ? r.raw_date.split('T')[0] : '');
+              if (rowYmd === todayYMD && isMachineInactive(r.machineId, macList)) {
+                return false;
+              }
+              return true;
+            })
+            .map(r => ({
+              machineId: r.machineId,
+              date: r.date,
+              date_ymd: r.date_ymd || r.raw_date,
+              omcName: r.omcName || getOmcName(null, { name: r.machineId }),
+              roName: r.roName || 'RO Location',
+              tempMin: Number(r.tempMin) || 0,
+              tempAvg: Number(r.tempAvg) || 0,
+              tempMax: Number(r.tempMax) || 0,
+              humidityMin: Number(r.humidityMin) || 0,
+              humidityAvg: Number(r.humidityAvg) || 0,
+              humidityMax: Number(r.humidityMax) || 0,
+              vocMin: Number(r.vocMin) || 0,
+              vocAvg: Number(r.vocAvg) || 0,
+              vocMax: Number(r.vocMax) || 0,
+              nh3Min: Number(r.nh3Min) || 0,
+              nh3Avg: Number(r.nh3Avg) || 0,
+              nh3Max: Number(r.nh3Max) || 0,
+              h2sMin: Number(r.h2sMin) || 0,
+              h2sAvg: Number(r.h2sAvg) || 0,
+              h2sMax: Number(r.h2sMax) || 0,
+              smokeMin: Number(r.smokeMin) || 0,
+              smokeAvg: Number(r.smokeAvg) || 0,
+              smokeMax: Number(r.smokeMax) || 0,
+              waterAvg: Number(r.waterAvg) || 0,
+              transactions: Number(r.transactions) || 0
+            }));
           setReportData(formatted);
           return;
         }
 
-        // If no records in database yet, synthesize realistic day-wise averages for demo
-        const rows = [];
-        targetMachines.forEach(m => {
-          const ro = roList.find(r => String(r.id) === String(m.ro_id || m.roId) || String(r.db_id) === String(m.ro_id || m.roId));
-          const roName = ro?.name || m.roName || 'RO Location';
-          const omcName = getOmcName(m.ro_id || m.roId, m);
-          const mInstallDate = getMachineInstallDate(m) || todayYMD;
-
-          targetDates.forEach((dateStr, dIdx) => {
-            if (dateStr >= mInstallDate && dateStr <= todayYMD) {
-              const seed = (String(m.name || m.id).split('').reduce((acc, c) => acc + c.charCodeAt(0), 0) + (dIdx * 19)) % 100;
-              const baseTemp = 28 + (seed % 6);
-              const baseHum = 56 + (seed % 16);
-              const baseVoc = 800 + (seed * 7);
-              const baseNh3 = 400 + (seed * 5);
-              const baseH2s = 750 + (seed * 6);
-              const txns = 20 + (seed % 45);
-
-              rows.push({
-                machineId: m.name || m.id,
-                date: dateStr,
-                roName: roName,
-                ro_id: m.ro_id || m.roId,
-                omcName: omcName,
-                tempMin: (baseTemp - 3.4).toFixed(1),
-                tempAvg: baseTemp.toFixed(1),
-                tempMax: (baseTemp + 4.2).toFixed(1),
-                humidityMin: (baseHum - 9).toFixed(1),
-                humidityAvg: baseHum.toFixed(1),
-                humidityMax: (baseHum + 11).toFixed(1),
-                vocMin: Math.round(baseVoc * 0.65),
-                vocAvg: Math.round(baseVoc),
-                vocMax: Math.round(baseVoc * 1.35),
-                nh3Min: Math.round(baseNh3 * 0.6),
-                nh3Avg: Math.round(baseNh3),
-                nh3Max: Math.round(baseNh3 * 1.38),
-                h2sMin: Math.round(baseH2s * 0.62),
-                h2sAvg: Math.round(baseH2s),
-                h2sMax: Math.round(baseH2s * 1.36),
-                waterAvg: seed % 12 === 0 ? 10 : 85,
-                transactions: txns
-              });
-            }
-          });
-        });
-
-        rows.sort((a, b) => {
-          const dDiff = String(b.date).localeCompare(String(a.date));
-          if (dDiff !== 0) return dDiff;
-          return String(a.machineId).localeCompare(String(b.machineId));
-        });
-
-        setReportData(rows);
+        // Do not synthesize dummy telemetry rows when machines are Inactive or have no real DB records
+        setReportData([]);
       } catch (err) {
         console.error("Error generating sensor telemetry report:", err);
       }
@@ -755,8 +773,11 @@ const Reports = () => {
         const rows = [];
         const seenRowKeys = new Set();
 
-        // 1. Add all direct database footfall records
+        // 1. Add direct database footfall records (hiding today's entry if machine is Inactive today; keeping past days)
         liveFootfallRows.forEach(r => {
+          if (r.date === todayYMD && isMachineInactive(r.machineId, macList)) {
+            return;
+          }
           const ro = roList.find(rItem => String(rItem.id) === String(r.ro_id) || String(rItem.db_id) === String(r.ro_id));
           const rowKey = `${String(r.machineId).toLowerCase().trim()}_${r.date}`;
           seenRowKeys.add(rowKey);
@@ -771,9 +792,10 @@ const Reports = () => {
           });
         });
 
-        // 2. Ensure all filtered target machines are present for today with 0 visits if not visited yet
+        // 2. Ensure currently Active target machines are shown for today even at 0 visits (never Inactive machines)
         if (!targetDates.length || targetDates.includes(todayYMD)) {
           targetMachines.forEach(m => {
+            if (isMachineInactive(m, macList)) return;
             const mName = m.name || m.id;
             const key = `${String(mName).toLowerCase().trim()}_${todayYMD}`;
             if (!seenRowKeys.has(key)) {
@@ -791,67 +813,6 @@ const Reports = () => {
                 val2: 'Normal'
               });
             }
-          });
-        }
-
-        // 3. Fallback: If no records exist in DB at all, populate from dashboard daily footfall rather than fake random numbers
-        if (liveFootfallRows.length === 0) {
-          const statsRes = await api.get('/analytics/dashboard-stats').catch(() => ({ data: { data: {} } }));
-          const dailyFootfall = statsRes.data?.data?.dailyFootfall || [];
-          const todayUsers = Number(statsRes.data?.data?.todayUsers) || 0;
-
-          // Map daily footfall by YMD date
-          const dfMap = {};
-          const now = new Date();
-          const mNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-          for (let i = 0; i <= 6; i++) {
-            const d = new Date(now);
-            d.setDate(now.getDate() - i);
-            const ymd = formatDateToYMD(d);
-            const dayLabel = `${mNames[d.getMonth()]} ${String(d.getDate()).padStart(2, '0')}`;
-            const matched = dailyFootfall.find(df => df.day === dayLabel || df.fullDay?.includes(dayLabel));
-            let u = matched ? Number(matched.users) || 0 : 0;
-            if (i === 0 && todayUsers > u) u = todayUsers;
-            dfMap[ymd] = u;
-          }
-
-          const totalLifetime = targetMachines.reduce((s, m) => s + (getMachineVisits(m) || 0), 0);
-
-          targetDates.forEach(dateStr => {
-            const dayTotal = dfMap[dateStr] || 0;
-            targetMachines.forEach(m => {
-              const mName = m.name || m.id;
-              const ro = roList.find(r => String(r.id) === String(m.ro_id || m.roId) || String(r.db_id) === String(m.ro_id || m.roId));
-              const roName = ro?.name || m.roName || 'RO Location';
-              const omcName = getOmcName(m.ro_id || m.roId, m);
-              const mVisits = getMachineVisits(m) || 0;
-
-              let dayVisits = 0;
-              if (dayTotal > 0) {
-                if (totalLifetime > 0) {
-                  dayVisits = Math.round((mVisits / totalLifetime) * dayTotal);
-                } else if (targetMachines.length === 1) {
-                  dayVisits = dayTotal;
-                }
-              }
-
-              const mInstallDate = getMachineInstallDate(m) || todayYMD;
-              if (dateStr >= mInstallDate && dateStr <= todayYMD) {
-                const key = `${String(mName).toLowerCase().trim()}_${dateStr}`;
-                if (!seenRowKeys.has(key)) {
-                  seenRowKeys.add(key);
-                  rows.push({
-                    machineId: mName,
-                    date: dateStr,
-                    roName: roName,
-                    ro_id: m.ro_id || m.roId,
-                    omcName: omcName,
-                    val1: dayVisits,
-                    val2: 'Normal'
-                  });
-                }
-              }
-            });
           });
         }
 
@@ -905,6 +866,10 @@ const Reports = () => {
           if (mInstallDate && ymdDate && ymdDate < mInstallDate) {
             return;
           }
+          // Hide today's alerts when machine is Inactive today; keep historical (< today) alerts
+          if (ymdDate === todayYMD && isMachineInactive(matchingMachine, macList)) {
+            return;
+          }
 
           if (!targetDates.length || (ymdDate && targetDates.includes(ymdDate))) {
             const ro = roList.find(r => String(r.id) === String(matchingMachine.ro_id || matchingMachine.roId) || String(r.db_id) === String(matchingMachine.ro_id || matchingMachine.roId));
@@ -945,6 +910,7 @@ const Reports = () => {
       setReportData(historyRows);
     }
   };
+  generateReportRef.current = generateReport;
 
   const filteredMachinesForDropdown = React.useMemo(() => {
     return machines.filter(m => {
@@ -1096,8 +1062,8 @@ const Reports = () => {
     let headers = [];
     if (activeTab === 'Sensor Telemetry Logs') {
       headers = isSuperAdmin 
-        ? ['Machine ID', 'Date', 'OMC', 'RO', 'Temp Avg (°C)', 'Temp (Min - Max)', 'Humidity Avg (%)', 'Humidity (Min - Max)', 'VOC Gas Avg (PPM)', 'VOC (Min - Max)', 'NH3 Avg (PPM)', 'NH3 (Min - Max)', 'H2S Avg (PPM)', 'H2S (Min - Max)', 'Water Level']
-        : ['Machine ID', 'Date', 'RO', 'Temp Avg (°C)', 'Temp (Min - Max)', 'Humidity Avg (%)', 'Humidity (Min - Max)', 'VOC Gas Avg (PPM)', 'VOC (Min - Max)', 'NH3 Avg (PPM)', 'NH3 (Min - Max)', 'H2S Avg (PPM)', 'H2S (Min - Max)', 'Water Level'];
+        ? ['Machine ID', 'Date', 'OMC', 'RO', 'Temp Avg (°C)', 'Temp (Min - Max)', 'Humidity Avg (%)', 'Humidity (Min - Max)', 'VOC Gas Avg (PPM)', 'VOC (Min - Max)', 'NH3 Avg (PPM)', 'NH3 (Min - Max)', 'H2S Avg (PPM)', 'H2S (Min - Max)', 'Smoke Avg (PPM)', 'Smoke (Min - Max)', 'Water Level']
+        : ['Machine ID', 'Date', 'RO', 'Temp Avg (°C)', 'Temp (Min - Max)', 'Humidity Avg (%)', 'Humidity (Min - Max)', 'VOC Gas Avg (PPM)', 'VOC (Min - Max)', 'NH3 Avg (PPM)', 'NH3 (Min - Max)', 'H2S Avg (PPM)', 'H2S (Min - Max)', 'Smoke Avg (PPM)', 'Smoke (Min - Max)', 'Water Level'];
     } else if (activeTab === 'Usage Analytics') {
       headers = isSuperAdmin 
         ? ['Machine ID', 'Date', 'OMC', 'RO', 'Machine Usage (Visits)'] 
@@ -1128,6 +1094,8 @@ const Reports = () => {
           `${r.nh3Min} - ${r.nh3Max}`,
           r.h2sAvg,
           `${r.h2sMin} - ${r.h2sMax}`,
+          r.smokeAvg ?? 0,
+          `${r.smokeMin ?? 0} - ${r.smokeMax ?? 0}`,
           waterLabel
         ];
       } else if (activeTab === 'Usage Analytics') {
@@ -1159,11 +1127,11 @@ const Reports = () => {
     if (activeTab === 'Sensor Telemetry Logs') {
       columns = isSingleMachine
         ? (isSuperAdmin
-            ? ['DATE', 'OMC', 'RO', 'TEMP (°C)', 'HUMIDITY (%)', 'VOC (PPM)', 'NH3 (PPM)', 'H2S (PPM)', 'WATER LEVEL', 'CYCLES']
-            : ['DATE', 'RO', 'TEMP (°C)', 'HUMIDITY (%)', 'VOC (PPM)', 'NH3 (PPM)', 'H2S (PPM)', 'WATER LEVEL', 'CYCLES'])
+            ? ['DATE', 'OMC', 'RO', 'TEMP (°C)', 'HUMIDITY (%)', 'VOC (PPM)', 'NH3 (PPM)', 'H2S (PPM)', 'SMOKE (PPM)', 'WATER LEVEL', 'CYCLES']
+            : ['DATE', 'RO', 'TEMP (°C)', 'HUMIDITY (%)', 'VOC (PPM)', 'NH3 (PPM)', 'H2S (PPM)', 'SMOKE (PPM)', 'WATER LEVEL', 'CYCLES'])
         : (isSuperAdmin
-            ? ['MACHINE ID', 'DATE', 'OMC', 'RO', 'TEMP (°C)', 'HUMIDITY (%)', 'VOC (PPM)', 'NH3 (PPM)', 'H2S (PPM)', 'WATER LEVEL', 'CYCLES']
-            : ['MACHINE ID', 'DATE', 'RO', 'TEMP (°C)', 'HUMIDITY (%)', 'VOC (PPM)', 'NH3 (PPM)', 'H2S (PPM)', 'WATER LEVEL', 'CYCLES']);
+            ? ['MACHINE ID', 'DATE', 'OMC', 'RO', 'TEMP (°C)', 'HUMIDITY (%)', 'VOC (PPM)', 'NH3 (PPM)', 'H2S (PPM)', 'SMOKE (PPM)', 'WATER LEVEL', 'CYCLES']
+            : ['MACHINE ID', 'DATE', 'RO', 'TEMP (°C)', 'HUMIDITY (%)', 'VOC (PPM)', 'NH3 (PPM)', 'H2S (PPM)', 'SMOKE (PPM)', 'WATER LEVEL', 'CYCLES']);
     } else if (activeTab === 'Usage Analytics') {
       columns = isSingleMachine
         ? (isSuperAdmin
@@ -1188,8 +1156,8 @@ const Reports = () => {
       const waterLabel = (r.waterAvg <= 20 || String(r.water || '').toLowerCase() === 'low' || r.water === 0) ? 'Low' : 'Normal';
       if (activeTab === 'Sensor Telemetry Logs') {
         const baseRow = isSuperAdmin
-          ? [dateInfo.formatted, omcName, r.roName, `${r.tempAvg}°C`, `${r.humidityAvg}%`, `${r.vocAvg}`, `${r.nh3Avg}`, `${r.h2sAvg}`, waterLabel, `${r.transactions}`]
-          : [dateInfo.formatted, r.roName, `${r.tempAvg}°C`, `${r.humidityAvg}%`, `${r.vocAvg}`, `${r.nh3Avg}`, `${r.h2sAvg}`, waterLabel, `${r.transactions}`];
+          ? [dateInfo.formatted, omcName, r.roName, `${r.tempAvg}°C`, `${r.humidityAvg}%`, `${r.vocAvg}`, `${r.nh3Avg}`, `${r.h2sAvg}`, `${r.smokeAvg ?? 0}`, waterLabel, `${r.transactions}`]
+          : [dateInfo.formatted, r.roName, `${r.tempAvg}°C`, `${r.humidityAvg}%`, `${r.vocAvg}`, `${r.nh3Avg}`, `${r.h2sAvg}`, `${r.smokeAvg ?? 0}`, waterLabel, `${r.transactions}`];
         return isSingleMachine ? baseRow : [r.machineId, ...baseRow];
       } else if (activeTab === 'Usage Analytics') {
         const baseRow = isSuperAdmin
@@ -1307,6 +1275,8 @@ const Reports = () => {
         return <CloudRain size={16} color="#0ea5e9" />;
       case 'Odour':
         return <Wind size={16} color="#8b5cf6" />;
+      case 'Smoke':
+        return <Flame size={16} color="#ef4444" />;
       default:
         return <AlertTriangle size={16} color="#f59e0b" />;
     }
@@ -1338,7 +1308,7 @@ const Reports = () => {
 
     // 4. Other fields & multi-word
     const statusStr = row.status || '';
-    const sensorInfo = `${row.tempAvg || ''} ${row.humidityAvg || ''} ${row.vocAvg || ''} ${row.nh3Avg || ''} ${row.h2sAvg || ''} ${row.transactions || ''}`;
+    const sensorInfo = `${row.tempAvg || ''} ${row.humidityAvg || ''} ${row.vocAvg || ''} ${row.nh3Avg || ''} ${row.h2sAvg || ''} ${row.smokeAvg ?? ''} ${row.transactions || ''}`;
     const searchable = `${rowId} ${omc} ${ro} ${row.date || ''} ${dateInfo.formatted || ''} ${dateInfo.sub || ''} ${statusStr} ${row.val1 ?? ''} ${row.val2 ?? ''} ${sensorInfo}`.toLowerCase();
     if (searchable.includes(term)) return true;
 
@@ -1407,7 +1377,7 @@ const Reports = () => {
   const paginatedData = displayedData.slice(startIndex, startIndex + itemsPerPage);
 
   return (
-    <div style={{ padding: '0.5rem 2rem 2rem 2rem', animation: 'fadeIn 0.5s ease-in', maxWidth: '1400px', margin: '0 auto', color: 'var(--text-primary)' }}>
+    <div className="responsive-page" style={{ padding: '0.5rem 2rem 2rem 2rem', animation: 'fadeIn 0.5s ease-in', maxWidth: '1400px', margin: '0 auto', color: 'var(--text-primary)' }}>
       
       {/* Print Specific CSS */}
       <style>{`
@@ -1472,7 +1442,7 @@ const Reports = () => {
       />
 
       {/* Header & Working Export Buttons */}
-      <div className="no-print" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '1.75rem' }}>
+      <div className="no-print page-header-row" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '1rem', marginBottom: '1.75rem' }}>
         <div>
           <h1 style={{ fontSize: '1.875rem', fontWeight: 'bold', color: 'var(--text-primary)', margin: '0 0 0.5rem 0' }}>
             Enterprise Reports
@@ -1498,7 +1468,7 @@ const Reports = () => {
       </div>
 
       {/* Tabs */}
-      <div className="no-print" style={{ display: 'flex', gap: '2rem', borderBottom: '1px solid var(--border-color)', marginBottom: '1.5rem' }}>
+      <div className="no-print responsive-tabs-bar" style={{ display: 'flex', gap: '2rem', borderBottom: '1px solid var(--border-color)', marginBottom: '1.5rem' }}>
         {[
           { name: 'Usage Analytics', icon: <Users size={18} /> },
           { name: 'Hygiene & Alerts Report', icon: <Sparkles size={18} /> },
@@ -1629,7 +1599,7 @@ const Reports = () => {
         <div className="reports-filter-dates-grid" style={{ display: 'grid', gridTemplateColumns: filterType === 'Financial Year' ? '1.2fr 1.5fr 1fr' : '1.2fr 1fr 1fr 1fr', gap: '1.25rem', alignItems: 'flex-end' }}>
           <div>
             <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: '600', color: 'var(--text-secondary)', marginBottom: '0.5rem' }}>Filter Type</label>
-            <div style={{ display: 'flex', gap: '1.5rem', padding: '0.75rem 0' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '1rem 1.5rem', padding: '0.5rem 0' }}>
               <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', color: filterType === 'Financial Year' ? 'var(--text-primary)' : 'var(--text-secondary)', fontWeight: filterType === 'Financial Year' ? '600' : 'normal' }}>
                 <input type="radio" name="filterType" checked={filterType === 'Financial Year'} onChange={() => setFilterType('Financial Year')} />
                 Financial Year
@@ -1969,7 +1939,8 @@ const Reports = () => {
       </div>
 
       {/* Data Table */}
-      <div style={{ background: 'var(--surface-bg)', borderRadius: '12px', border: '1px solid var(--border-color)', overflowX: 'auto', boxShadow: '0 4px 6px -1px rgba(0,0,0,0.02)' }}>
+      <div style={{ background: 'var(--surface-bg)', borderRadius: '12px', border: '1px solid var(--border-color)', overflow: 'hidden', boxShadow: '0 4px 6px -1px rgba(0,0,0,0.02)' }}>
+        <div className="table-scroll-wrap">
         <table style={{ width: '100%', minWidth: activeTab === 'Sensor Telemetry Logs' ? '920px' : '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
           <thead>
             <tr style={{ borderBottom: '1px solid var(--border-color)', fontSize: '0.75rem', color: 'var(--text-secondary)', textTransform: 'uppercase', backgroundColor: 'rgba(0,0,0,0.02)' }}>
@@ -2017,6 +1988,12 @@ const Reports = () => {
                   </th>
                   <th style={{ padding: '0.8rem 0.45rem', fontWeight: '700', textAlign: 'center', whiteSpace: 'nowrap' }}>
                     <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                      <Flame size={13} color="#ef4444" />
+                      <span>SMOKE (PPM)</span>
+                    </div>
+                  </th>
+                  <th style={{ padding: '0.8rem 0.45rem', fontWeight: '700', textAlign: 'center', whiteSpace: 'nowrap' }}>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
                       <Droplets size={13} color="#0ea5e9" />
                       <span>WATER LEVEL</span>
                     </div>
@@ -2040,7 +2017,7 @@ const Reports = () => {
           <tbody className="screen-table-body">
             {!isFilterApplied ? (
               <tr>
-                <td colSpan={activeTab === 'Sensor Telemetry Logs' ? (isSuperAdmin ? 10 : 9) : (isSuperAdmin ? (activeTab === "Hygiene & Alerts Report" ? 7 : 5) : (activeTab === "Hygiene & Alerts Report" ? 6 : 4))} style={{ padding: '5rem 2rem', textAlign: 'center' }}>
+                <td colSpan={activeTab === 'Sensor Telemetry Logs' ? (isSuperAdmin ? 11 : 10) : (isSuperAdmin ? (activeTab === "Hygiene & Alerts Report" ? 7 : 5) : (activeTab === "Hygiene & Alerts Report" ? 6 : 4))} style={{ padding: '5rem 2rem', textAlign: 'center' }}>
                   <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '0.85rem' }}>
                     <div style={{ 
                       width: '64px', 
@@ -2141,6 +2118,9 @@ const Reports = () => {
                           </td>
                           <td style={{ padding: '0.55rem 0.25rem', textAlign: 'center' }}>
                             {renderAestheticSensorCell(row.h2sAvg, row.h2sMin, row.h2sMax, ' ppm', 'h2s')}
+                          </td>
+                          <td style={{ padding: '0.55rem 0.25rem', textAlign: 'center' }}>
+                            {renderAestheticSensorCell(row.smokeAvg ?? 0, row.smokeMin ?? 0, row.smokeMax ?? 0, ' ppm', 'smoke')}
                           </td>
                           <td style={{ padding: '0.55rem 0.25rem', textAlign: 'center' }}>
                             {(() => {
@@ -2255,7 +2235,7 @@ const Reports = () => {
               })
             ) : (
               <tr>
-                <td colSpan={activeTab === 'Sensor Telemetry Logs' ? (isSuperAdmin ? 9 : 8) : (isSuperAdmin ? (activeTab === "Hygiene & Alerts Report" ? 7 : 5) : (activeTab === "Hygiene & Alerts Report" ? 6 : 4))} style={{ padding: '4rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
+                <td colSpan={activeTab === 'Sensor Telemetry Logs' ? (isSuperAdmin ? 11 : 10) : (isSuperAdmin ? (activeTab === "Hygiene & Alerts Report" ? 7 : 5) : (activeTab === "Hygiene & Alerts Report" ? 6 : 4))} style={{ padding: '4rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
                   {searchTerm.trim() ? `No matching records found for "${searchTerm}".` : 'No records found for the selected filters.'}
                 </td>
               </tr>
@@ -2307,6 +2287,9 @@ const Reports = () => {
                         <td style={{ padding: '8px 8px', fontSize: '8.5pt', textAlign: 'center', color: '#1e293b' }}>
                           <b>{row.h2sAvg} ppm</b><br/><span style={{ fontSize: '7pt', color: '#64748b' }}>{row.h2sMin}-{row.h2sMax}</span>
                         </td>
+                        <td style={{ padding: '8px 8px', fontSize: '8.5pt', textAlign: 'center', color: '#1e293b' }}>
+                          <b>{row.smokeAvg ?? 0} ppm</b><br/><span style={{ fontSize: '7pt', color: '#64748b' }}>{row.smokeMin ?? 0}-{row.smokeMax ?? 0}</span>
+                        </td>
                         
                       </>
                     ) : (
@@ -2344,10 +2327,11 @@ const Reports = () => {
             ) : null}
           </tbody>
         </table>
+        </div>
 
         {/* Pagination Controls - only shown when filter is applied and data exists */}
         {isFilterApplied && totalItems > 0 && (
-          <div className="no-print" style={{ 
+          <div className="no-print responsive-pagination" style={{ 
             padding: '1rem 1.5rem', 
             display: 'flex', 
             justifyContent: 'space-between', 

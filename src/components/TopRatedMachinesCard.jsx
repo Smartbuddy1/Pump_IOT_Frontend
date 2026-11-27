@@ -48,6 +48,19 @@ export const calculateMachineRating = (machine, machineAlerts = []) => {
   if (h2s > 18) score -= 0.5;
   else if (h2s > 10 && odour > 40) score -= 0.2;
 
+  // Smoke hazard penalty (ensures active smoke alerts/high smoke visibly lowers dashboard rating)
+  const smoke = parseFloat(String(machine.live_smoke ?? machine.liveSmoke ?? '0').replace(/[^0-9.]/g, '')) || 0;
+  const smokeDangerLimit = parseFloat(machine.smoke_limit_danger || machine.smokeLimitDanger || '300') || 300;
+  const smokeLowLimit = parseFloat(machine.smoke_limit_low || machine.smokeLimitLow || '100') || 100;
+  if (smoke >= smokeDangerLimit) score -= 0.9;
+  else if (smoke >= smokeLowLimit) score -= 0.4;
+
+  const hasSmokeAlert = matchedAlerts.some(a =>
+    a.status !== 'Resolved' &&
+    (String(a.type || '').toLowerCase() === 'smoke' || String(a.issue || a.message || '').toLowerCase().includes('smoke'))
+  );
+  if (hasSmokeAlert && smoke < smokeDangerLimit) score -= 0.5;
+
   // Water level penalty if low or empty
   const water = String(machine.live_water || machine.liveWater || '').toLowerCase();
   if (water.includes('empty') || (water.includes('low') && !water.includes('normal'))) {
@@ -172,7 +185,7 @@ const TopRatedMachinesCard = ({
             <Trophy size={22} />
           </div>
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
               <h3 style={{ fontSize: '1.15rem', fontWeight: 'bold', margin: 0, color: 'var(--text-primary)' }}>
                 {title}
               </h3>
@@ -345,7 +358,7 @@ const TopRatedMachinesCard = ({
 
                     {/* Rating */}
                     <td style={{ padding: '1rem' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
                         <div style={{ display: 'flex', alignItems: 'center' }}>
                           {renderStars(m.rating)}
                         </div>

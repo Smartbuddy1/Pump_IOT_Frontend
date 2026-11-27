@@ -1,46 +1,84 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import html2canvas from 'html2canvas';
-import { LOGO_LEFT_BASE64, LOGO_RIGHT_BASE64 } from './logoAssets';
+import QRCode from 'qrcode';
+import { LOGO_RIGHT_BASE64 } from './logoAssets';
+
+const invokeAutoTable = (doc, cfg) => {
+  const fn = typeof autoTable === 'function'
+    ? autoTable
+    : (typeof autoTable?.default === 'function' ? autoTable.default : null);
+  if (fn) return fn(doc, cfg);
+  if (typeof doc.autoTable === 'function') return doc.autoTable(cfg);
+  return undefined;
+};
+
+const formatFooterTimestamp = (date = new Date()) => {
+  const d = date instanceof Date ? date : new Date(date);
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const yyyy = d.getFullYear();
+  const hours24 = d.getHours();
+  const ampm = hours24 >= 12 ? 'PM' : 'AM';
+  const hh = String(hours24 % 12 === 0 ? 12 : hours24 % 12).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  return `${dd}-${mm}-${yyyy} ${hh}:${min} ${ampm}`;
+};
 
 /**
  * Draws the official signature and credentials footer on PDF pages
- * Exactly matching the requested "System Administrator" and "Authorized Signatory" footer lines.
+ * Matching the standard Aarya Innovtech corporate footer format across all PDFs.
  */
-export const drawSignatureFooter = (doc, pageNum, totalPages, pageWidth, pageHeight) => {
+export const drawSignatureFooter = (doc, pageNum, totalPages, pageWidth, pageHeight, generatedAt = null) => {
   // Only show signature lines and titles on the LAST page of the document
   if (pageNum === totalPages) {
-    const sigLineY = pageHeight - 20;
-    const sigTextY = pageHeight - 15;
+    const sigLineY = pageHeight - 22;
+    const sigTextY = pageHeight - 17.5;
+    const sigWidth = 46;
 
-    // Signature lines style
-    doc.setDrawColor(100, 116, 139); // Slate 500 line
+    doc.setDrawColor(148, 163, 184); // Subtle gray signature line
     doc.setLineWidth(0.35);
 
     // Left: System Administrator Line & Label
-    doc.line(16, sigLineY, 74, sigLineY);
+    doc.line(14, sigLineY, 14 + sigWidth, sigLineY);
     doc.setFont("helvetica", "normal");
-    doc.setFontSize(9);
-    doc.setTextColor(51, 65, 85); // Slate 700 text
-    doc.text("System Administrator", 45, sigTextY, { align: 'center' });
+    doc.setFontSize(8.5);
+    doc.setTextColor(71, 85, 105); // Slate 600
+    doc.text("System Administrator", 14 + (sigWidth / 2), sigTextY, { align: 'center' });
 
     // Right: Authorized Signatory Line & Label
-    doc.line(pageWidth - 74, sigLineY, pageWidth - 16, sigLineY);
-    doc.text("Authorized Signatory", pageWidth - 45, sigTextY, { align: 'center' });
+    doc.line(pageWidth - 14 - sigWidth, sigLineY, pageWidth - 14, sigLineY);
+    doc.text("Authorized Signatory", pageWidth - 14 - (sigWidth / 2), sigTextY, { align: 'center' });
   }
 
   // Bottom Border Separator
   doc.setDrawColor(226, 232, 240); // Slate 200
-  doc.setLineWidth(0.2);
-  doc.line(14, pageHeight - 10, pageWidth - 14, pageHeight - 10);
+  doc.setLineWidth(0.25);
+  doc.line(14, pageHeight - 13.5, pageWidth - 14, pageHeight - 13.5);
 
-  // Platform branding on bottom left
+  const footerTextY1 = pageHeight - 9.5;
+  const footerTextY2 = pageHeight - 5.5;
+  const timestampStr = generatedAt || formatFooterTimestamp(new Date());
+
+  doc.setFont("helvetica", "normal");
   doc.setFontSize(7.5);
-  doc.setTextColor(148, 163, 184); // Slate 400
-  doc.text("SmartBuddy Petroleum IoT Platform  •  Aarya Innovtech Pvt. Ltd.", 14, pageHeight - 5.5);
+  doc.setTextColor(100, 116, 139); // Slate 500
 
-  // Page numbering on bottom right
-  doc.text(`Page ${pageNum} of ${totalPages}`, pageWidth - 14, pageHeight - 5.5, { align: 'right' });
+  // Left: Company CIN, Phone, Website & Nashik Office Address
+  doc.text(
+    "AARYA INNOVTECH PVT. LTD. CIN: U29305MH2019PTC327551 | +91 9359604384 | https://aaryainnovtech.com/",
+    14,
+    footerTextY1
+  );
+  doc.text(
+    "Nashik Office: Flat No.4A, Sayali Darshan A-Wing, Makhamalabad Road, Nashik-422003.",
+    14,
+    footerTextY2
+  );
+
+  // Right: Page numbering & Generation Timestamp
+  doc.text(`Page ${pageNum} of ${totalPages}`, pageWidth - 14, footerTextY1, { align: 'right' });
+  doc.text(`Generated on: ${timestampStr}`, pageWidth - 14, footerTextY2, { align: 'right' });
 };
 
 /**
@@ -70,14 +108,7 @@ export const exportToPDF = (title, columns, rows, options = {}) => {
     const logoH = 18;
     const logoY = 6.5;
 
-    // Left Logo (E2T / OMC / Client Branding)
-    try {
-      doc.addImage(LOGO_LEFT_BASE64, 'JPEG', 14, logoY, logoW, logoH);
-    } catch (e) {
-      console.warn("Left logo draw error:", e);
-    }
-
-    // Right Logo (SmartBuddy Branding)
+    // Right Logo (Aarya Innovtech / SmartBuddy Branding; skip duplicate left logo)
     try {
       doc.addImage(LOGO_RIGHT_BASE64, 'PNG', pageWidth - 14 - logoW, logoY, logoW, logoH);
     } catch (e) {
@@ -186,7 +217,7 @@ export const exportToPDF = (title, columns, rows, options = {}) => {
         alternateRowStyles: {
           fillColor: [248, 250, 252] // Slate 50
         },
-        margin: { top: 24, left: 14, right: 14, bottom: 28 }
+        margin: { top: 24, left: 14, right: 14, bottom: 30 }
       };
 
       if (typeof autoTable === 'function') {
@@ -264,9 +295,10 @@ export const exportToPDF = (title, columns, rows, options = {}) => {
 
     // Draw official signatures & footer on every page
     const totalPages = doc.internal.getNumberOfPages();
+    const footerTimestamp = formatFooterTimestamp(new Date());
     for (let p = 1; p <= totalPages; p++) {
       doc.setPage(p);
-      drawSignatureFooter(doc, p, totalPages, pageWidth, pageHeight);
+      drawSignatureFooter(doc, p, totalPages, pageWidth, pageHeight, footerTimestamp);
     }
 
     // 5. Save PDF File
@@ -287,7 +319,8 @@ export const exportToPDF = (title, columns, rows, options = {}) => {
  */
 export const exportDashboardPDF = (data = {}) => {
   try {
-    const doc = new jsPDF({
+    const JsPdfCtor = jsPDF?.jsPDF || jsPDF;
+    const doc = new JsPdfCtor({
       orientation: 'portrait',
       unit: 'mm',
       format: 'a4'
@@ -296,18 +329,14 @@ export const exportDashboardPDF = (data = {}) => {
     const pageWidth = doc.internal.pageSize.getWidth();
     const pageHeight = doc.internal.pageSize.getHeight();
 
-    // 1. Logos
+    // 1. Logo (Right Side only to avoid duplicate Aarya Innovtech header logo)
     const logoW = 32;
     const logoH = 18;
     const logoY = 6.5;
 
     try {
-      doc.addImage(LOGO_LEFT_BASE64, 'JPEG', 14, logoY, logoW, logoH);
-    } catch (e) {}
-
-    try {
       doc.addImage(LOGO_RIGHT_BASE64, 'PNG', pageWidth - 14 - logoW, logoY, logoW, logoH);
-    } catch (e) {}
+    } catch (e) { }
 
     // 2. Header
     const centerX = pageWidth / 2;
@@ -344,7 +373,7 @@ export const exportDashboardPDF = (data = {}) => {
       ['Water Level Status', data.waterLowCount > 0 ? `${data.waterLowCount} Low` : 'Normal', 'Adequate supply across stations'],
     ];
 
-    autoTable(doc, {
+    invokeAutoTable(doc, {
       head: [kpiColumns],
       body: kpiRows,
       startY: 36,
@@ -352,7 +381,7 @@ export const exportDashboardPDF = (data = {}) => {
       styles: { fontSize: 8.5, cellPadding: 2.2, textColor: [30, 41, 59] },
       headStyles: { fillColor: [5, 150, 105], textColor: [255, 255, 255], fontStyle: 'bold' },
       alternateRowStyles: { fillColor: [248, 250, 252] },
-      margin: { left: 14, right: 14, bottom: 28 }
+      margin: { left: 14, right: 14, bottom: 30 }
     });
 
     // 4. Recent Alerts Table
@@ -364,16 +393,16 @@ export const exportDashboardPDF = (data = {}) => {
 
     const alertColumns = ['MACHINE ID', 'DATE & TIME', 'SEVERITY', 'ALERT DETAILS'];
     const recentAlerts = data.recentAlerts || [];
-    const alertRows = recentAlerts.length > 0 
+    const alertRows = recentAlerts.length > 0
       ? recentAlerts.slice(0, 15).map(a => [
-          a.machineName || a.machine_id || 'Machine',
-          a.time ? `${a.date || ''} ${a.time}` : (a.timestamp || new Date().toLocaleString()),
-          a.severity || 'Medium',
-          a.message || a.issue || 'Telemetry event'
-        ])
+        a.machineName || a.machine_id || 'Machine',
+        a.time ? `${a.date || ''} ${a.time}` : (a.timestamp || new Date().toLocaleString()),
+        a.severity || 'Medium',
+        a.message || a.issue || 'Telemetry event'
+      ])
       : [['No Active Alerts', '-', 'Normal', 'All IoT machines functioning properly']];
 
-    autoTable(doc, {
+    invokeAutoTable(doc, {
       head: [alertColumns],
       body: alertRows,
       startY: alertsStartY + 3,
@@ -381,14 +410,15 @@ export const exportDashboardPDF = (data = {}) => {
       styles: { fontSize: 8, cellPadding: 2, textColor: [30, 41, 59] },
       headStyles: { fillColor: [5, 150, 105], textColor: [255, 255, 255], fontStyle: 'bold' },
       alternateRowStyles: { fillColor: [248, 250, 252] },
-      margin: { left: 14, right: 14, bottom: 28 }
+      margin: { left: 14, right: 14, bottom: 30 }
     });
 
     // Draw official signatures & footer on every page
     const totalPages = doc.internal.getNumberOfPages();
+    const footerTimestamp = formatFooterTimestamp(new Date());
     for (let p = 1; p <= totalPages; p++) {
       doc.setPage(p);
-      drawSignatureFooter(doc, p, totalPages, pageWidth, pageHeight);
+      drawSignatureFooter(doc, p, totalPages, pageWidth, pageHeight, footerTimestamp);
     }
 
     const filename = `Superadmin_Dashboard_Report_${new Date().toISOString().split('T')[0]}.pdf`;
@@ -405,15 +435,15 @@ export const exportDashboardPDF = (data = {}) => {
  */
 export const exportToExcel = (title, columns, rows) => {
   try {
-    const safeRows = rows.map(row => 
+    const safeRows = rows.map(row =>
       row.map(cell => `"${(cell ? cell.toString() : '-').replace(/"/g, '""')}"`).join(',')
     );
     const csvContent = '\uFEFF' + [columns.join(','), ...safeRows].join('\n');
-    
+
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const link = document.createElement("a");
     const url = URL.createObjectURL(blob);
-    
+
     link.setAttribute("href", url);
     link.setAttribute("download", `${title.replace(/\s+/g, '_')}_${new Date().toISOString().split('T')[0]}.csv`);
     link.style.visibility = 'hidden';
@@ -448,7 +478,7 @@ export const exportHtmlReportToPDF = async (element, filename = 'Report.pdf', op
     const pageWidth = orientation === 'landscape' ? 297 : 210;
     const pageHeight = orientation === 'landscape' ? 210 : 297;
     const margin = options.margin !== undefined ? options.margin : 10;
-    const footerHeight = options.hideFooter ? 0 : 26; // Reserve 26mm for signature footer at true bottom
+    const footerHeight = options.hideFooter ? 0 : 28; // Reserve 28mm for signature & metadata footer at true bottom
     const contentWidth = pageWidth - (margin * 2);
     const contentHeight = pageHeight - (margin * 2) - footerHeight;
 
@@ -497,9 +527,10 @@ export const exportHtmlReportToPDF = async (element, filename = 'Report.pdf', op
     // Draw official signature footer at the true bottom of each page
     if (!options.hideFooter) {
       const totalPages = pdf.internal.getNumberOfPages();
+      const footerTimestamp = formatFooterTimestamp(new Date());
       for (let p = 1; p <= totalPages; p++) {
         pdf.setPage(p);
-        drawSignatureFooter(pdf, p, totalPages, pageWidth, pageHeight);
+        drawSignatureFooter(pdf, p, totalPages, pageWidth, pageHeight, footerTimestamp);
       }
     }
 
@@ -509,4 +540,256 @@ export const exportHtmlReportToPDF = async (element, filename = 'Report.pdf', op
     throw err;
   }
 };
+
+/**
+ * Generates a compact, strictly 1-page A4 Machine Installation & Onboarding Manual PDF
+ * containing a unique Machine ID QR code (scannable in RO Manager -> Scan to assign the unit),
+ * machine description, sensor threshold specifications, and corporate footer.
+ */
+export const exportMachineManualPDF = async (machine = {}, options = {}) => {
+  try {
+    const machineId = String(machine?.name || machine?.machine_id || machine?.id || 'SBE20001').trim();
+    const roLabel = options.roName && options.roName !== 'Unassigned'
+      ? options.roName
+      : (machine?.assigned_ro_name || machine?.roName || 'Unassigned / Ready for Scan');
+    const omcLabel = options.omcName && options.omcName !== 'OMC'
+      ? options.omcName
+      : (machine?.assigned_omc_name || machine?.omcName || 'OMC Network');
+    const qrToken = options.qrToken || machine?.qr_token || machine?.qrToken || '';
+
+    const origin = (typeof window !== 'undefined' && window.location?.origin) ? window.location.origin : '';
+    const baseUrl = (typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL) ? import.meta.env.BASE_URL : '/p2t/';
+    const normalizedBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
+    const querySuffix = qrToken
+      ? `machineId=${encodeURIComponent(machineId)}&token=${encodeURIComponent(qrToken)}`
+      : `machineId=${encodeURIComponent(machineId)}`;
+    const qrPayload = options.qrPayload || (origin ? `${origin}${normalizedBase}scan?${querySuffix}` : querySuffix);
+
+    const qrDataUrl = await QRCode.toDataURL(qrPayload, {
+      width: 640,
+      margin: 3,
+      errorCorrectionLevel: 'M',
+      color: { dark: '#000000', light: '#FFFFFF' }
+    });
+
+    const JsPdfCtor = jsPDF?.jsPDF || jsPDF;
+    const doc = new JsPdfCtor({
+      orientation: 'portrait',
+      unit: 'mm',
+      format: 'a4'
+    });
+
+    const pageWidth = doc.internal.pageSize.getWidth();   // 210mm
+    const pageHeight = doc.internal.pageSize.getHeight(); // 297mm
+    const centerX = pageWidth / 2;
+
+    // 1. Header Logo (Right side only)
+    const logoW = 30;
+    const logoH = 17;
+    try {
+      doc.addImage(LOGO_RIGHT_BASE64, 'PNG', pageWidth - 14 - logoW, 6.5, logoW, logoH);
+    } catch (e) {
+      console.warn('Manual right logo draw error:', e);
+    }
+
+    // Header Titles
+    const headerMaxW = pageWidth - (14 + logoW + 6) * 2;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12);
+    doc.setTextColor(5, 150, 105);
+    doc.text('SMARTBUDDY PETROLEUM IOT PLATFORM', centerX, 11.5, { align: 'center', maxWidth: headerMaxW });
+
+    doc.setFontSize(10);
+    doc.setTextColor(30, 41, 59);
+    doc.text('MACHINE INSTALLATION & ONBOARDING MANUAL', centerX, 17, { align: 'center', maxWidth: headerMaxW });
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(100, 116, 139);
+    doc.text(`Machine ID: ${machineId}`, centerX, 22, { align: 'center', maxWidth: headerMaxW });
+
+    doc.setDrawColor(5, 150, 105);
+    doc.setLineWidth(0.7);
+    doc.line(14, 25.5, pageWidth - 14, 25.5);
+
+    // 2. Hero Card: Unique Onboarding QR Code + Quick Assignment Steps (y = 29..78)
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.35);
+    doc.roundedRect(14, 29, 182, 49, 2.5, 2.5, 'FD');
+
+    // Left emerald accent bar
+    doc.setFillColor(5, 150, 105);
+    doc.rect(14, 29, 2, 49, 'F');
+
+    // White QR Frame (generous size & quiet zone for crisp fast camera scanning)
+    doc.setFillColor(255, 255, 255);
+    doc.setDrawColor(226, 232, 240);
+    doc.roundedRect(18, 31, 43, 45.5, 2, 2, 'FD');
+    doc.addImage(qrDataUrl, 'PNG', 19, 31.8, 41, 41);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(15, 23, 42);
+    doc.text(`ID: ${machineId}`, 39.5, 74.8, { align: 'center', maxWidth: 41 });
+
+    // Right side Onboarding Steps
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(5, 150, 105);
+    doc.text('SCAN UNIQUE QR TO ASSIGN MACHINE TO RO', 64, 35.5);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.8);
+    doc.setTextColor(71, 85, 105);
+    const metaLine = qrToken
+      ? `Unique QR Token: ${qrToken}   |   RO Status: ${roLabel}`
+      : `OMC: ${omcLabel}   |   RO Status: ${roLabel}`;
+    doc.text(metaLine, 64, 40.5, { maxWidth: 128 });
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(30, 41, 59);
+    const onboardingSteps = [
+      '1. Power ON the SmartBuddy unit and verify WiFi / power supply availability at the station.',
+      '2. Log in as RO Manager on the SmartBuddy Portal and open the "Scan" menu from the sidebar.',
+      '3. Scan this unique QR code (or upload image) - Machine ID, OMC & RO auto-fill automatically.',
+      '4. Enter Installation Date & WiFi Name/Password (optional), then click Save to assign this machine.'
+    ];
+    onboardingSteps.forEach((step, idx) => {
+      doc.text(step, 64, 47 + idx * 7, { maxWidth: 128 });
+    });
+
+    // 3. Machine Description & Capabilities (y = 83..123)
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(30, 41, 59);
+    doc.text('MACHINE DESCRIPTION & OVERVIEW', 14, 85);
+    doc.setDrawColor(5, 150, 105);
+    doc.setLineWidth(0.4);
+    doc.line(14, 86.8, 76, 86.8);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.2);
+    doc.setTextColor(51, 65, 85);
+    const defaultDesc =
+      `The SmartBuddy Petroleum IoT Unit (${machineId}) is an industrial washroom sanitation, air-quality, ` +
+      `and visitor footfall telemetry controller built for retail fuel outlets (OMCs & ROs). Every 30 seconds it publishes ` +
+      `real-time telemetry to the SmartBuddy cloud platform, tracks live hygiene scores automatically, ` +
+      `and feeds daily usage & compliance reports across RO, OMC, and Super Admin portals.`;
+    const customDescRaw = String(options.description || machine?.description || '').trim();
+    const cleanDesc = (customDescRaw || defaultDesc).replace(/[^\x20-\x7E]/g, ' ').replace(/\s+/g, ' ').trim();
+    const wrappedDesc = doc.splitTextToSize(cleanDesc, 182);
+    const descLines = wrappedDesc.length > 4 ? [...wrappedDesc.slice(0, 3), `${wrappedDesc[3].slice(0, 95)}...`] : wrappedDesc;
+    doc.text(descLines, 14, 91.5, { lineHeightFactor: 1.35 });
+
+    // 2x2 Capability Grid (y = 109..123)
+    const capabilities = [
+      { title: 'Real-Time Cloud Telemetry', desc: 'Continuous environmental & unit health synchronization' },
+      { title: 'Single-Scan QR Onboarding', desc: 'One-time unique QR links unit directly to assigned RO' },
+      { title: 'Compact Industrial Enclosure', desc: 'Wall-mounted hardware engineered for 24/7 station use' },
+      { title: 'QR Feedback & Footfall Analytics', desc: 'Daily user visits counter & customer CSAT scoring' }
+    ];
+    capabilities.forEach((cap, idx) => {
+      const col = idx % 2;
+      const row = Math.floor(idx / 2);
+      const boxX = col === 0 ? 14 : 107;
+      const boxY = 108 + row * 10.5;
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(226, 232, 240);
+      doc.setLineWidth(0.25);
+      doc.roundedRect(boxX, boxY, 89, 8.8, 1.5, 1.5, 'FD');
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.8);
+      doc.setTextColor(5, 150, 105);
+      doc.text(cap.title, boxX + 3, boxY + 3.8);
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.2);
+      doc.setTextColor(71, 85, 105);
+      doc.text(cap.desc, boxX + 3, boxY + 7.2);
+    });
+
+    // 4. Machine Specification & Onboarding Summary (No sensor alert thresholds)
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(30, 41, 59);
+    doc.text('MACHINE SPECIFICATION & CONNECTIVITY SUMMARY', 14, 134.5);
+
+    const specRows = [
+      ['Machine ID', machineId, 'Unique hardware identifier encoded in this manual QR'],
+      ['OMC / RO Mapping', `${omcLabel}  |  ${roLabel}`, 'Auto-assigned to the scanning RO Manager outlet'],
+      ['Network Connectivity', 'WiFi (SSID & Password)', 'Configured during QR registration for live MQTT sync'],
+      ['Telemetry Sync Cycle', 'Every 30 Seconds', 'Streams live sanitation, footfall, and unit health data'],
+      ['QR Onboarding Lock', 'Single-Use Unique Token', 'Locks immediately after first scan to prevent duplicates']
+    ];
+
+    invokeAutoTable(doc, {
+      head: [['PARAMETER', 'SPECIFICATION', 'DETAILS']],
+      body: specRows,
+      startY: 137.5,
+      theme: 'grid',
+      styles: {
+        fontSize: 7.8,
+        cellPadding: 2.1,
+        textColor: [30, 41, 59],
+        lineColor: [226, 232, 240],
+        lineWidth: 0.15,
+        font: 'helvetica',
+        valign: 'middle'
+      },
+      headStyles: {
+        fillColor: [5, 150, 105],
+        textColor: [255, 255, 255],
+        fontStyle: 'bold',
+        fontSize: 7.8,
+        halign: 'center'
+      },
+      alternateRowStyles: { fillColor: [248, 250, 252] },
+      margin: { left: 14, right: 14, bottom: 29 },
+      pageBreak: 'avoid'
+    });
+
+    // 5. Compact Installation & Maintenance Notes Box (fits strictly above footer signature line)
+    const tableEndY = doc.lastAutoTable?.finalY || 205;
+    const notesY = Math.min(tableEndY + 5, 232);
+    const notesH = 26;
+    if (notesY + notesH < pageHeight - 26) {
+      doc.setFillColor(240, 253, 244);
+      doc.setDrawColor(167, 243, 208);
+      doc.setLineWidth(0.3);
+      doc.roundedRect(14, notesY, 182, notesH, 2, 2, 'FD');
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.2);
+      doc.setTextColor(4, 120, 87);
+      doc.text('INSTALLATION & MAINTENANCE GUIDELINES', 18, notesY + 5.5);
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.5);
+      doc.setTextColor(30, 41, 59);
+      doc.text('1. Mounting: Install wall-mounted unit 5-6 ft above floor level, away from direct water jets or heavy dust.', 18, notesY + 11, { maxWidth: 174 });
+      doc.text('2. Network & WiFi: Ensure stable WiFi credentials (SSID/Password) during QR registration for uninterrupted MQTT sync.', 18, notesY + 16.5, { maxWidth: 174 });
+      doc.text('3. Activation: Unit shows "Inactive" until first live packet; once active, telemetry appears on portal dashboards.', 18, notesY + 22, { maxWidth: 174 });
+    }
+
+    // 6. Standard Single-Page Corporate Signature & Company Footer
+    const footerTimestamp = formatFooterTimestamp(new Date());
+    drawSignatureFooter(doc, 1, 1, pageWidth, pageHeight, footerTimestamp);
+
+    if (options.returnDoc) {
+      return doc;
+    }
+
+    const safeId = machineId.replace(/[^a-zA-Z0-9_-]/g, '_');
+    doc.save(`Machine_Manual_${safeId}.pdf`);
+    return doc;
+  } catch (error) {
+    console.error('Machine Manual PDF Error:', error);
+    if (typeof alert === 'function') alert('Error generating Machine Manual PDF: ' + error.message);
+    return null;
+  }
+};
+
 

@@ -41,7 +41,7 @@ const Footer = () => {
               borderRadius: '8px'
             }} 
           />
-          <div>
+          <div style={{ minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.45rem' }}>
               <span style={{ fontWeight: '800', fontSize: '1.28rem', letterSpacing: '-0.02em', color: 'var(--text-primary)' }}>
                 SmartBuddy
@@ -59,7 +59,8 @@ const Footer = () => {
             <div style={{
               display: 'flex',
               alignItems: 'center',
-              gap: '0.6rem',
+              flexWrap: 'wrap',
+              gap: '0.5rem',
               marginTop: '0.25rem',
               fontSize: '0.82rem',
               color: 'var(--text-secondary)',

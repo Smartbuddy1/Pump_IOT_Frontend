@@ -112,27 +112,27 @@ const Diagnosis = () => {
   // Pre-verification Screen
   if (!isTesting) {
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '80vh', padding: '2rem', animation: 'fadeIn 0.5s ease-in', color: 'var(--text-primary)' }}>
+      <div className="responsive-page" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '80vh', padding: 'clamp(1rem, 3vw, 2rem)', animation: 'fadeIn 0.5s ease-in', color: 'var(--text-primary)' }}>
         
-        <div style={{ textAlign: 'center', marginBottom: '3rem' }}>
+        <div style={{ textAlign: 'center', marginBottom: '2.5rem' }}>
           <div style={{ 
-            width: '80px', height: '80px', background: '#eff6ff', color: '#3b82f6', 
+            width: '72px', height: '72px', background: '#eff6ff', color: '#3b82f6', 
             borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', 
-            margin: '0 auto 1.5rem auto'
+            margin: '0 auto 1.25rem auto'
           }}>
-            <Settings size={40} />
+            <Settings size={36} />
           </div>
-          <h1 style={{ fontSize: '2.5rem', fontWeight: 'bold', color: 'var(--text-primary)', margin: '0 0 1rem 0' }}>
-            Machine Diagnostic & I/O Test
+          <h1 style={{ fontSize: 'clamp(1.5rem, 5vw, 2.5rem)', fontWeight: 'bold', color: 'var(--text-primary)', margin: '0 0 0.75rem 0' }}>
+            Machine Diagnostic &amp; I/O Test
           </h1>
-          <p style={{ color: 'var(--text-secondary)', fontSize: '1.1rem', margin: 0 }}>
+          <p style={{ color: 'var(--text-secondary)', fontSize: 'clamp(0.95rem, 2.5vw, 1.1rem)', margin: 0 }}>
             Hardware verification and testing interface for maintenance staff.
           </p>
         </div>
 
         <div style={{ 
           background: 'var(--surface-bg)', border: '1px solid var(--border-color)', borderRadius: '16px', 
-          padding: '2.5rem', width: '100%', maxWidth: '500px', boxShadow: '0 10px 15px -3px rgba(0,0,0,0.05)' 
+          padding: 'clamp(1.25rem, 4vw, 2.5rem)', width: '100%', maxWidth: '500px', boxShadow: '0 10px 15px -3px rgba(0,0,0,0.05)', boxSizing: 'border-box' 
         }}>
           <label style={{ display: 'block', fontSize: '0.9rem', fontWeight: '700', color: 'var(--text-primary)', marginBottom: '0.75rem' }}>
             Machine ID
@@ -196,7 +196,7 @@ const Diagnosis = () => {
   };
 
   return (
-    <div style={{ padding: '0.5rem 2rem 2rem 2rem', animation: 'fadeIn 0.5s ease-in', maxWidth: '1100px', margin: '0 auto', color: 'var(--text-primary)' }}>
+    <div className="responsive-page" style={{ padding: '0.5rem 2rem 2rem 2rem', animation: 'fadeIn 0.5s ease-in', maxWidth: '1100px', margin: '0 auto', color: 'var(--text-primary)' }}>
       {/* Corporate Print Header with Logos */}
       <PrintHeader 
         title="HARDWARE DIAGNOSTIC & I/O TEST REPORT"
@@ -207,9 +207,9 @@ const Diagnosis = () => {
       />
 
       {/* Header */}
-      <div className="no-print" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '2rem' }}>
+      <div className="no-print page-header-row" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '1rem', marginBottom: '2rem' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-          <button onClick={resetTest} style={{ background: 'var(--surface-bg)', border: '1px solid var(--border-color)', padding: '0.5rem', borderRadius: '8px', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          <button onClick={resetTest} style={{ background: 'var(--surface-bg)', border: '1px solid var(--border-color)', padding: '0.5rem', borderRadius: '8px', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
             <ArrowLeft size={20} color="var(--text-secondary)" />
           </button>
           <div>
@@ -220,7 +220,7 @@ const Diagnosis = () => {
           </div>
         </div>
         
-        <div style={{ display: 'flex', gap: '0.75rem' }}>
+        <div className="page-header-actions" style={{ display: 'flex', gap: '0.75rem' }}>
           <button 
             onClick={handleExportPDF}
             title="Export High-Definition PDF Report with Logos"
@@ -231,11 +231,11 @@ const Diagnosis = () => {
         </div>
       </div>
 
-      <div style={{ background: 'var(--surface-bg)', border: '1px solid var(--border-color)', borderRadius: '12px', padding: '2rem', boxShadow: '0 4px 6px -1px rgba(0,0,0,0.02)' }}>
+      <div className="glass-panel" style={{ background: 'var(--surface-bg)', border: '1px solid var(--border-color)', borderRadius: '12px', padding: 'clamp(1rem, 3vw, 2rem)', boxShadow: '0 4px 6px -1px rgba(0,0,0,0.02)' }}>
         
         {/* Machine Context Banner */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'rgba(255, 255, 255, 0.03)', padding: '1.25rem', borderRadius: '8px', border: '1px solid var(--border-color)', marginBottom: '2rem' }}>
-          <div style={{ display: 'flex', gap: '2rem' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem', background: 'rgba(255, 255, 255, 0.03)', padding: '1.15rem', borderRadius: '8px', border: '1px solid var(--border-color)', marginBottom: '2rem' }}>
+          <div style={{ display: 'flex', gap: '1.5rem', flexWrap: 'wrap' }}>
             <div>
               <p style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', textTransform: 'uppercase', fontWeight: '600', margin: '0 0 0.25rem 0' }}>OMC</p>
               <p style={{ fontWeight: 'bold', color: 'var(--text-primary)', margin: 0 }}>{machineDetails?.client}</p>
@@ -294,7 +294,7 @@ const Diagnosis = () => {
           </div>
           
           {/* Card 5 - Flush Valve (Interactive) */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '1.25rem', background: flushSuccess ? 'rgba(16,185,129,0.05)' : 'var(--surface-bg)', border: flushSuccess ? '1px solid #10b981' : '1px solid rgba(239, 68, 68, 0.3)', borderRadius: '12px', gridColumn: 'span 2', transition: 'all 0.3s' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '1rem', padding: '1.25rem', background: flushSuccess ? 'rgba(16,185,129,0.05)' : 'var(--surface-bg)', border: flushSuccess ? '1px solid #10b981' : '1px solid rgba(239, 68, 68, 0.3)', borderRadius: '12px', gridColumn: '1 / -1', transition: 'all 0.3s' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
               <div style={{ padding: '0.75rem', background: flushSuccess ? 'rgba(16,185,129,0.1)' : 'rgba(239,68,68,0.1)', color: flushSuccess ? '#10b981' : '#ef4444', borderRadius: '50%' }}>
                 <RefreshCw size={24} className={isFlushing ? "spin-animation" : ""} />
@@ -319,7 +319,7 @@ const Diagnosis = () => {
           
         </div>
         
-        <div style={{ marginTop: '2.5rem', display: 'flex', gap: '1rem', justifyContent: 'flex-end', borderTop: '1px solid var(--border-color)', paddingTop: '1.5rem' }}>
+        <div className="modal-actions-row" style={{ marginTop: '2.5rem', display: 'flex', gap: '1rem', justifyContent: 'flex-end', flexWrap: 'wrap', borderTop: '1px solid var(--border-color)', paddingTop: '1.5rem' }}>
           <button style={{ padding: '0.75rem 1.5rem', background: 'var(--surface-bg)', color: 'var(--text-primary)', border: '1px solid var(--border-color)', borderRadius: '6px', fontWeight: '600', cursor: 'pointer' }}>
             Reboot Device
           </button>

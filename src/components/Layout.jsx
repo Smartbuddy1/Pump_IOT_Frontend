@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Outlet, Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { LayoutDashboard, Users, Folder, Monitor, LogOut, FileText, Sun, Moon, Settings, User, Phone, Shield, Menu, X, Activity, PieChart, Tag, ClipboardList, Radio, Building, MapPin, Cpu, Bell, TrendingUp, AlertTriangle, MessageSquare } from 'lucide-react';
+import { LayoutDashboard, Users, Folder, Monitor, LogOut, FileText, Sun, Moon, Settings, User, Phone, Shield, Menu, X, Activity, PieChart, Tag, ClipboardList, Radio, Building, MapPin, Cpu, Bell, TrendingUp, AlertTriangle, MessageSquare, QrCode, BookOpen } from 'lucide-react';
 import Footer from './Footer';
 import aaryaLogo from '../assets/aarya_logo.png';
 import { LOGO_LEFT_BASE64 } from '../utils/logoAssets';
@@ -75,11 +75,13 @@ const Layout = () => {
     { name: 'Create OMC', href: '/omc', icon: Building, roles: ['Admin', 'User', 'Super Admin'] },
     { name: 'Create RO', href: '/ro', icon: MapPin, roles: ['Admin', 'User', 'Super Admin'] },
     { name: 'Machines', href: '/machine', icon: Cpu, roles: ['Admin', 'User', 'Super Admin'] },
+    { name: 'Generate Manual', href: '/generate-manual', icon: BookOpen, roles: ['Super Admin'] },
     { name: 'Alerts', href: '/alerts', icon: Bell, roles: ['Admin', 'User', 'Super Admin'] },
     { name: 'Reports', href: '/reports', icon: FileText, roles: ['Admin', 'User', 'Super Admin'] },
     { name: 'Analysis', href: '/analysis', icon: PieChart, roles: ['Admin', 'User', 'Super Admin'] },
     { name: 'Feedbacks', href: '/feedbacks', icon: MessageSquare, roles: ['Admin', 'User', 'Super Admin'] },
     { name: 'Readings', href: '/readings', icon: Radio, roles: ['Admin', 'User', 'Super Admin'] },
+    { name: 'Scan', href: '/scan', icon: QrCode, roles: ['RO Manager'] },
   ];
 
   return (
@@ -146,6 +148,11 @@ const Layout = () => {
               .filter(item => {
                 const isOmc = user?.role === 'OMC Admin';
                 const isIocl = user?.role === 'RO Manager';
+
+                // Generate Manual is shown ONLY in Super Admin sidebar
+                if (item.href === '/generate-manual') return user?.role === 'Super Admin';
+                // Scan page is shown ONLY as the last sidebar item for RO Manager
+                if (item.href === '/scan') return isIocl;
                 
                 if (isOmc || isIocl) {
                   // Common hidden for both
@@ -324,8 +331,8 @@ const Layout = () => {
             </div>
           </div>
         </header>
-        <div className="page-content" style={{ display: 'flex', flexDirection: 'column', minHeight: 'calc(100vh - 64px)' }}>
-          <div className="page-outlet-wrapper" style={{ flex: '1 0 auto', minHeight: 'calc(100vh - 120px)', width: '100%', minWidth: 0 }}>
+        <div className="page-content" style={{ display: 'flex', flexDirection: 'column', minHeight: 'calc(100vh - 64px)', minWidth: 0, width: '100%' }}>
+          <div className="page-outlet-wrapper" style={{ flex: '1 0 auto', minHeight: 'calc(100vh - 120px)', width: '100%', maxWidth: '100%', minWidth: 0 }}>
             <Outlet />
           </div>
           {!location.search?.includes('action=add') && <Footer />}

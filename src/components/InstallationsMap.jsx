@@ -270,15 +270,15 @@ const InstallationsMap = () => {
       </div>
       
       {!mapLoaded && (
-        <div style={{ height: '500px', width: '100%', borderRadius: '8px', border: '1px solid var(--border-color)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-secondary)' }}>
+        <div className="installations-map-canvas" style={{ width: '100%', borderRadius: '8px', border: '1px solid var(--border-color)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-secondary)' }}>
           Loading Map Data...
         </div>
       )}
       
       <div 
         id="india-installations-map" 
+        className="installations-map-canvas"
         style={{ 
-          height: '500px', 
           width: '100%', 
           borderRadius: '8px', 
           overflow: 'hidden', 

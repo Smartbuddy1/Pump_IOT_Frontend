@@ -359,13 +359,13 @@ const CreateRO = () => {
   }, []);
 
   return (
-    <div style={{ padding: '0.5rem 2rem 2rem 2rem', maxWidth: '1400px', margin: '0 auto', color: 'var(--text-primary)', position: 'relative' }}>
+    <div className="responsive-page" style={{ padding: '0.5rem 2rem 2rem 2rem', maxWidth: '1400px', margin: '0 auto', color: 'var(--text-primary)', position: 'relative' }}>
       
       {/* Background content - hidden during instant action modal to prevent header/footer flash */}
       <div style={{ opacity: (modalType && openedFromDashboard) ? 0 : 1, transition: 'opacity 0.2s' }}>
         {/* Header */}
         <div style={{ marginBottom: '2rem' }}>
-          <h1 style={{ fontSize: '1.875rem', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '0.75rem', color: 'var(--text-primary)', margin: '0 0 0.5rem 0' }}>
+          <h1 style={{ fontSize: '1.875rem', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '0.75rem', color: 'var(--text-primary)', margin: '0 0 0.5rem 0', flexWrap: 'wrap' }}>
             <MapPin color="#6366f1" size={32} />
             RO Management
           </h1>
@@ -373,7 +373,7 @@ const CreateRO = () => {
         </div>
 
       {/* Tabs & Add Button */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-color)', marginBottom: '1.5rem', paddingBottom: '0.5rem' }}>
+      <div className="tabs-with-action" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-color)', marginBottom: '1.5rem', paddingBottom: '0.5rem', flexWrap: 'wrap', gap: '0.75rem' }}>
         <div style={{ display: 'flex', gap: '2rem' }}>
           <div 
             onClick={() => setActiveTab('ROs')}
@@ -401,7 +401,7 @@ const CreateRO = () => {
       </div>
 
       {/* Search & Filter Bar */}
-      <div style={{ display: 'flex', gap: '1rem', marginBottom: '1.5rem' }}>
+      <div className="filter-bar-responsive" style={{ display: 'flex', gap: '1rem', marginBottom: '1.5rem', flexWrap: 'wrap' }}>
         <div style={{ position: 'relative', flex: 1 }}>
           <Search style={{ position: 'absolute', left: '1rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-secondary)', pointerEvents: 'none' }} size={20} />
           <input 
@@ -451,6 +451,7 @@ const CreateRO = () => {
 
       {/* Table */}
       <div style={{ background: 'var(--surface-bg)', borderRadius: '12px', border: '1px solid var(--border-color)', overflow: 'hidden' }}>
+        <div className="table-scroll-wrap">
         <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
           <thead>
             <tr style={{ borderBottom: '1px solid var(--border-color)', fontSize: '0.75rem', color: 'var(--text-secondary)', textTransform: 'uppercase', backgroundColor: 'rgba(0,0,0,0.02)' }}>
@@ -520,9 +521,10 @@ const CreateRO = () => {
             )}
           </tbody>
         </table>
+        </div>
 
         {/* Pagination Controls */}
-        <div style={{ padding: '1rem 1.5rem', display: 'flex', justifyContent: 'center', alignItems: 'center', borderTop: '1px solid var(--border-color)', backgroundColor: 'rgba(0,0,0,0.01)' }}>
+        <div className="responsive-pagination" style={{ padding: '1rem 1.5rem', display: 'flex', justifyContent: 'center', alignItems: 'center', borderTop: '1px solid var(--border-color)', backgroundColor: 'rgba(0,0,0,0.01)' }}>
           <div style={{ display: 'flex', gap: '0.5rem' }}>
             <button 
               onClick={() => setCurrentPage(prev => Math.max(prev - 1, 1))}
@@ -549,7 +551,7 @@ const CreateRO = () => {
       {/* Modal Overlay - instant top-level rendering with backdrop blur */}
       {modalType && (
         <div className="modal-overlay" style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(15, 23, 42, 0.75)', backdropFilter: 'blur(8px)', WebkitBackdropFilter: 'blur(8px)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem', overflowY: 'auto' }}>
-          <div className="modal-content" style={{ background: 'var(--surface-bg)', padding: '2rem', borderRadius: '12px', width: '100%', maxWidth: '500px', maxHeight: '95vh', overflowY: 'auto', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.3)', border: '1px solid var(--border-color)' }}>
+          <div className="modal-content modal-scroll-body" style={{ background: 'var(--surface-bg)', padding: 'clamp(1rem, 3vw, 2rem)', borderRadius: '12px', width: '100%', maxWidth: '500px', maxHeight: '95vh', overflowY: 'auto', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.3)', border: '1px solid var(--border-color)' }}>
             
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
               <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 'bold' }}>
@@ -571,7 +573,7 @@ const CreateRO = () => {
                   <h3 style={{ fontSize: '1rem', fontWeight: 'bold', color: 'var(--text-primary)', margin: 0 }}>RO Details</h3>
                 </div>
 
-                <div style={{ display: 'flex', gap: '1rem' }}>
+                <div className="modal-flex-row">
                   {modalType === 'edit' && (
                     <div style={{ flex: 1 }}>
                       <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.85rem', fontWeight: '600', color: 'var(--text-secondary)' }}>ID</label>
@@ -619,7 +621,7 @@ const CreateRO = () => {
                   <input type="text" value={formData.name} onChange={(e) => setFormData({...formData, name: e.target.value})} placeholder="Enter RO Name" style={{ width: '100%', padding: '0.75rem 1rem', borderRadius: '8px', border: '1px solid var(--border-color)', backgroundColor: 'var(--surface-bg)', color: 'var(--text-primary)' }} />
                 </div>
 
-                <div style={{ display: 'flex', gap: '1rem' }}>
+                <div className="modal-flex-row">
                   <div style={{ flex: 1 }}>
                     <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.85rem', fontWeight: '600', color: 'var(--text-secondary)' }}>Location *</label>
                     <input type="text" value={formData.location} onChange={(e) => setFormData({...formData, location: e.target.value})} placeholder="Enter Location" style={{ width: '100%', padding: '0.75rem 1rem', borderRadius: '8px', border: '1px solid var(--border-color)', backgroundColor: 'var(--surface-bg)', color: 'var(--text-primary)' }} />
@@ -637,7 +639,7 @@ const CreateRO = () => {
                   </div>
                 </div>
 
-                <div style={{ display: 'flex', gap: '1rem' }}>
+                <div className="modal-flex-row">
                   <div style={{ flex: 1 }}>
                     <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.85rem', fontWeight: '600', color: 'var(--text-secondary)' }}>Contact (Mobile) *</label>
                     <input 
@@ -715,7 +717,7 @@ const CreateRO = () => {
                   </div>
                 </div>
                 
-                <div style={{ marginTop: '1.5rem', display: 'flex', gap: '1rem', justifyContent: 'flex-end' }}>
+                <div className="modal-actions-row" style={{ marginTop: '1.5rem', display: 'flex', gap: '1rem', justifyContent: 'flex-end' }}>
                   <button onClick={closeModal} style={{ padding: '0.6rem 1.5rem', border: '1px solid var(--border-color)', background: 'var(--surface-bg)', borderRadius: '999px', cursor: 'pointer', color: 'var(--text-secondary)', fontWeight: '600', fontSize: '0.9rem' }}>Cancel</button>
                   <button 
                     onClick={handleSave} 
@@ -768,30 +770,30 @@ const CreateRO = () => {
 
             {modalType === 'view' && selectedItem && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '2rem' }}>
-                <div style={{ border: '1px solid var(--border-color)' }}>
-                  <div style={{ display: 'flex', borderBottom: '1px solid var(--border-color)', padding: '1rem 1.25rem', background: 'var(--surface-bg)' }}>
-                    <div style={{ flex: '0 0 35%', color: 'var(--text-secondary)', fontSize: '0.875rem' }}>RO ID</div>
-                    <div style={{ flex: '1', color: 'var(--text-primary)', fontSize: '0.875rem' }}>{selectedItem.displayId || selectedItem.id}</div>
+                <div style={{ border: '1px solid var(--border-color)', borderRadius: '10px', overflow: 'hidden' }}>
+                  <div className="view-detail-row">
+                    <div className="view-detail-label">RO ID</div>
+                    <div className="view-detail-value">{selectedItem.displayId || selectedItem.id}</div>
                   </div>
-                  <div style={{ display: 'flex', borderBottom: '1px solid var(--border-color)', padding: '1rem 1.25rem', background: 'var(--surface-bg)' }}>
-                    <div style={{ flex: '0 0 35%', color: 'var(--text-secondary)', fontSize: '0.875rem' }}>Assigned OMC</div>
-                    <div style={{ flex: '1', color: 'var(--text-primary)', fontSize: '0.875rem' }}>{getOmcName(selectedItem.omc_id) || 'Unassigned'}</div>
+                  <div className="view-detail-row">
+                    <div className="view-detail-label">Assigned OMC</div>
+                    <div className="view-detail-value">{getOmcName(selectedItem.omc_id) || 'Unassigned'}</div>
                   </div>
-                  <div style={{ display: 'flex', borderBottom: '1px solid var(--border-color)', padding: '1rem 1.25rem', background: 'var(--surface-bg)' }}>
-                    <div style={{ flex: '0 0 35%', color: 'var(--text-secondary)', fontSize: '0.875rem' }}>Name</div>
-                    <div style={{ flex: '1', color: 'var(--text-primary)', fontSize: '0.875rem' }}>{selectedItem.name}</div>
+                  <div className="view-detail-row">
+                    <div className="view-detail-label">Name</div>
+                    <div className="view-detail-value">{selectedItem.name}</div>
                   </div>
-                  <div style={{ display: 'flex', borderBottom: '1px solid var(--border-color)', padding: '1rem 1.25rem', background: 'var(--surface-bg)' }}>
-                    <div style={{ flex: '0 0 35%', color: 'var(--text-secondary)', fontSize: '0.875rem' }}>Location</div>
-                    <div style={{ flex: '1', color: 'var(--text-primary)', fontSize: '0.875rem' }}>{selectedItem.location || 'N/A'}</div>
+                  <div className="view-detail-row">
+                    <div className="view-detail-label">Location</div>
+                    <div className="view-detail-value">{selectedItem.location || 'N/A'}</div>
                   </div>
-                  <div style={{ display: 'flex', borderBottom: '1px solid var(--border-color)', padding: '1rem 1.25rem', background: 'var(--surface-bg)' }}>
-                    <div style={{ flex: '0 0 35%', color: 'var(--text-secondary)', fontSize: '0.875rem' }}>Contact</div>
-                    <div style={{ flex: '1', color: 'var(--text-primary)', fontSize: '0.875rem' }}>{selectedItem.contact || 'N/A'}</div>
+                  <div className="view-detail-row">
+                    <div className="view-detail-label">Contact</div>
+                    <div className="view-detail-value">{selectedItem.contact || 'N/A'}</div>
                   </div>
-                  <div style={{ display: 'flex', borderBottom: '1px solid var(--border-color)', padding: '1rem 1.25rem', background: 'var(--surface-bg)', alignItems: 'center' }}>
-                    <div style={{ flex: '0 0 35%', color: 'var(--text-secondary)', fontSize: '0.875rem' }}>Password</div>
-                    <div style={{ flex: '1', display: 'flex', alignItems: 'center', gap: '0.65rem', color: 'var(--text-primary)', fontSize: '0.875rem' }}>
+                  <div className="view-detail-row" style={{ alignItems: 'center' }}>
+                    <div className="view-detail-label">Password</div>
+                    <div className="view-detail-value" style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
                       <button
                         type="button"
                         onClick={() => setShowViewPassword(!showViewPassword)}
@@ -821,9 +823,9 @@ const CreateRO = () => {
                       </span>
                     </div>
                   </div>
-                  <div style={{ display: 'flex', padding: '1rem 1.25rem', background: 'var(--surface-bg)' }}>
-                    <div style={{ flex: '0 0 35%', color: 'var(--text-secondary)', fontSize: '0.875rem' }}>Status</div>
-                    <div style={{ flex: '1', color: 'var(--text-primary)', fontSize: '0.875rem' }}>{selectedItem.status || 'Active'}</div>
+                  <div className="view-detail-row">
+                    <div className="view-detail-label">Status</div>
+                    <div className="view-detail-value">{selectedItem.status || 'Active'}</div>
                   </div>
                 </div>
               </div>
@@ -840,7 +842,7 @@ const CreateRO = () => {
                 <p style={{ color: 'var(--text-secondary)', fontSize: '0.95rem', margin: '0 0 1.5rem 0', lineHeight: '1.5' }}>
                   Are you sure you want to delete RO <strong style={{ color: 'var(--text-primary)' }}>"{selectedItem.name}"</strong>? All machines assigned to this RO will be affected. This action cannot be undone.
                 </p>
-                <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'center' }}>
+                <div className="modal-actions-row" style={{ display: 'flex', gap: '0.75rem', justifyContent: 'center' }}>
                   <button 
                     onClick={closeModal} 
                     style={{ padding: '0.65rem 1.5rem', border: '1px solid var(--border-color)', background: 'var(--surface-bg)', borderRadius: '8px', cursor: 'pointer', color: 'var(--text-secondary)', fontWeight: '600' }}

@@ -1,5 +1,5 @@
 import React from 'react';
-import { LOGO_LEFT_BASE64, LOGO_RIGHT_BASE64 } from '../utils/logoAssets';
+import { LOGO_RIGHT_BASE64 } from '../utils/logoAssets';
 
 const PrintHeader = ({ title = 'Telemetry Report', subtitle, clientName, roName, machineName, dateRange }) => {
   const currentDate = new Date().toLocaleString('en-IN', {
@@ -11,10 +11,8 @@ const PrintHeader = ({ title = 'Telemetry Report', subtitle, clientName, roName,
   return (
     <div className="print-only" style={{ display: 'none', width: '100%', marginBottom: '20px', fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, sans-serif" }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-        {/* Left Side: Client / OMC Logo */}
-        <div style={{ width: '180px', display: 'flex', alignItems: 'center', justifyContent: 'flex-start' }}>
-          <img src={LOGO_LEFT_BASE64 || `${import.meta.env.BASE_URL}logo_left.jpeg`} alt="Client Logo" style={{ maxHeight: '75px', maxWidth: '170px', objectFit: 'contain' }} />
-        </div>
+        {/* Left Spacer */}
+        <div style={{ width: '180px' }} />
 
         {/* Center: Title & Details */}
         <div style={{ textAlign: 'center', flexGrow: 1, padding: '0 15px' }}>

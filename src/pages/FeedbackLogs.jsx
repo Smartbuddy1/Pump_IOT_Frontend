@@ -25,7 +25,7 @@ import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../hooks/useSocket';
 import { exportToPDF, exportHtmlReportToPDF } from '../utils/exportUtils';
-import { LOGO_LEFT_BASE64, LOGO_RIGHT_BASE64 } from '../utils/logoAssets';
+import { LOGO_RIGHT_BASE64 } from '../utils/logoAssets';
 import PrintHeader from '../components/PrintHeader';
 import PrintFooter from '../components/PrintFooter';
 import { matchesMachineQuery } from '../utils/machineSearchUtils';
@@ -400,7 +400,7 @@ const FeedbackLogs = () => {
   };
 
   return (
-    <div style={{ padding: '0.5rem 2rem 2rem 2rem', animation: 'fadeIn 0.5s ease-in', maxWidth: '1400px', margin: '0 auto', color: 'var(--text-primary)' }}>
+    <div className="responsive-page" style={{ padding: '0.5rem 2rem 2rem 2rem', animation: 'fadeIn 0.5s ease-in', maxWidth: '1400px', margin: '0 auto', color: 'var(--text-primary)' }}>
       {/* Print Specific CSS */}
       <style>{`
         @media screen {
@@ -445,9 +445,9 @@ const FeedbackLogs = () => {
       />
 
       {/* Page Header */}
-      <div className="no-print" style={{ marginBottom: '2rem', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '1rem' }}>
+      <div className="no-print page-header-row" style={{ marginBottom: '2rem', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '1rem' }}>
         <div>
-          <h1 style={{ fontSize: '1.875rem', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '0.75rem', color: 'var(--text-primary)', margin: '0 0 0.5rem 0' }}>
+          <h1 style={{ fontSize: '1.875rem', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '0.75rem', color: 'var(--text-primary)', margin: '0 0 0.5rem 0', flexWrap: 'wrap' }}>
             <MessageSquare color="#8b5cf6" size={32} />
             Customer Ratings & Feedback Logs
           </h1>
@@ -613,7 +613,7 @@ const FeedbackLogs = () => {
       </div>
 
       {/* Filters and Search Bar */}
-      <div className="no-print" style={{
+      <div className="no-print filter-bar-responsive" style={{
         display: 'flex',
         justifyContent: 'space-between',
         alignItems: 'center',
@@ -622,7 +622,7 @@ const FeedbackLogs = () => {
         marginBottom: '1.25rem'
       }}>
         {/* Search */}
-        <div style={{ position: 'relative', minWidth: '280px', flex: '1', maxWidth: '420px' }}>
+        <div style={{ position: 'relative', minWidth: 'min(100%, 260px)', flex: '1', maxWidth: '420px' }}>
           <Search size={18} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-secondary)' }} />
           <input
             type="text"
@@ -840,13 +840,14 @@ const FeedbackLogs = () => {
       </div>
 
       {/* Main Table Panel */}
-      <div className="glass-panel" style={{
+      <div style={{
         borderRadius: '12px',
         overflow: 'hidden',
         border: '1px solid var(--border-color)',
         background: 'var(--surface-bg)',
         boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.05)'
       }}>
+        <div className="table-scroll-wrap">
         <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.875rem' }}>
           
           {/* Screen Table Head */}
@@ -1053,9 +1054,10 @@ const FeedbackLogs = () => {
             ))}
           </tbody>
         </table>
+        </div>
 
         {/* Pagination Controls */}
-        <div className="no-print pagination-controls" style={{
+        <div className="no-print pagination-controls responsive-pagination" style={{
           padding: '1rem 1.5rem',
           display: 'flex',
           justifyContent: 'center',
@@ -1105,9 +1107,7 @@ const FeedbackLogs = () => {
       >
         {/* Header */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-          <div style={{ width: '160px', display: 'flex', alignItems: 'center', justifyContent: 'flex-start' }}>
-            <img src={LOGO_LEFT_BASE64} alt="Client Logo" style={{ maxHeight: '68px', maxWidth: '155px', objectFit: 'contain' }} />
-          </div>
+          <div style={{ width: '160px' }} />
           <div style={{ textAlign: 'center', flex: 1, padding: '0 10px' }}>
             <h1 style={{ margin: '0 0 3px 0', color: '#059669', fontSize: '15px', fontWeight: '800', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
               SMARTBUDDY PETROLEUM IOT PLATFORM

@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import {
   Building, MapPin, Cpu, Bell, Activity, Droplet, Fuel,
   AlertTriangle, CheckCircle, TrendingUp, BarChart3, Wind, Power, ArrowRight, Users, WifiOff, Wrench,
-  Droplets, Thermometer, MessageSquare
+  Droplets, Thermometer, MessageSquare, Flame
 } from 'lucide-react';
 import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -95,13 +95,21 @@ const SuperAdminDashboard = () => {
         const unassigned = savedMachines.filter(m => !m.ro_id).length;
         setUnassignedCount(unassigned);
 
-        if (savedMachines.length > 0) {
+        const activeMachinesForHealth = savedMachines.filter(m => {
+          const parentRo = savedROs.find(r => String(r.id) === String(m.ro_id || m.roId));
+          const isRoInactive = parentRo && String(parentRo.status || '').toLowerCase() === 'inactive';
+          if (isRoInactive) return false;
+          const s = String(m.status || '').trim().toUpperCase();
+          return s === 'ACTIVE' || s === 'ONLINE' || s === 'RUNNING' || s === 'OPERATIONAL';
+        });
+
+        if (activeMachinesForHealth.length > 0) {
           let totalWater = 0;
           let totalTemp = 0;
           let totalHumidity = 0;
           let totalOdourScore = 0;
 
-          savedMachines.forEach(m => {
+          activeMachinesForHealth.forEach(m => {
             const cleanW = String(m.live_water || '').replace('%', '').trim().toLowerCase();
             const isLow = cleanW === 'low' || (parseInt(cleanW, 10) <= 20 && !isNaN(parseInt(cleanW, 10)));
             totalWater += isLow ? 15 : 100;
@@ -125,12 +133,19 @@ const SuperAdminDashboard = () => {
             }
           });
 
-          const count = savedMachines.length;
+          const count = activeMachinesForHealth.length;
           setSensorHealthData([
             { name: 'Water Level', value: Math.round(totalWater / count) },
             { name: 'Temperature', value: Math.round(totalTemp / count) },
             { name: 'Humidity', value: Math.round(totalHumidity / count) },
             { name: 'Odour', value: Math.round(totalOdourScore / count) },
+          ]);
+        } else {
+          setSensorHealthData([
+            { name: 'Water Level', value: 0 },
+            { name: 'Temperature', value: 0 },
+            { name: 'Humidity', value: 0 },
+            { name: 'Odour', value: 0 },
           ]);
         }
 
@@ -177,6 +192,7 @@ const SuperAdminDashboard = () => {
             live_odour: data.odour || m.live_odour,
             live_nh3: data.nh3 || m.live_nh3,
             live_h2s: data.h2s || m.live_h2s,
+            live_smoke: data.smoke ?? m.live_smoke,
             status: 'Running'
           };
         }
@@ -357,11 +373,11 @@ const SuperAdminDashboard = () => {
   }
 
   return (
-    <div style={{ padding: '0.5rem 2rem 2rem 2rem', animation: 'fadeIn 0.5s ease-in', maxWidth: '1400px', margin: '0 auto', color: 'var(--text-primary)' }}>
+    <div className="responsive-page" style={{ padding: '0.5rem 2rem 2rem 2rem', animation: 'fadeIn 0.5s ease-in', maxWidth: '1400px', margin: '0 auto', color: 'var(--text-primary)' }}>
       {/* Header */}
       <div style={{ marginBottom: '2rem' }}>
         <h1 style={{ fontSize: '2rem', fontWeight: 'bold', margin: '0 0 0.5rem 0', color: 'var(--text-primary)', letterSpacing: '-0.02em' }}>
-          Superadmin <span style={{ color: '#3b82f6' }}>Dashboard</span>
+          Welcome to <span style={{ color: '#3b82f6' }}>Dashboard</span>
         </h1>
         <p style={{ color: 'var(--text-secondary)', margin: 0, fontSize: '1.05rem', fontWeight: '400' }}>
           Hello {user?.role || 'Super Admin'}, here is your system overview.
@@ -422,7 +438,7 @@ const SuperAdminDashboard = () => {
       {/* Quick Actions */}
       <div style={{ marginBottom: '2rem' }}>
         <h2 style={{ fontSize: '1.25rem', fontWeight: 'bold', color: 'var(--text-primary)', margin: '0 0 1.5rem 0' }}>Quick Actions</h2>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '1.5rem' }}>
+        <div className="quick-actions-grid">
           {quickActions.map((action, idx) => (
             <Link to={action.link} key={idx} style={{ textDecoration: 'none', color: 'inherit' }}>
               <div style={{
@@ -468,8 +484,8 @@ const SuperAdminDashboard = () => {
       <div className="charts-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 380px), 1fr))', gap: '1.5rem', marginBottom: '2rem' }}>
 
         {/* Daily Footfall Trends */}
-        <div className="glass-panel" style={{ padding: '1.5rem', flex: '1', minWidth: 'min(100%, 300px)' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
+        <div className="glass-panel" style={{ padding: '1.5rem', flex: '1', minWidth: 0 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '0.5rem' }}>
             <div>
               <h3 style={{ fontSize: '1.125rem', fontWeight: 'bold', margin: '0 0 0.25rem 0', display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--text-primary)' }}>
                 <Users color="#3b82f6" size={20} />
@@ -497,8 +513,8 @@ const SuperAdminDashboard = () => {
         </div>
 
         {/* Machine Status (Moved to Right) */}
-        <div className="glass-panel" style={{ padding: '1.5rem', flex: '1', minWidth: 'min(100%, 300px)' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
+        <div className="glass-panel" style={{ padding: '1.5rem', flex: '1', minWidth: 0 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '0.5rem' }}>
             <div>
               <h3 style={{ fontSize: '1.125rem', fontWeight: 'bold', margin: '0 0 0.25rem 0', color: 'var(--text-primary)' }}>
                 Machine Status Distribution
@@ -528,7 +544,7 @@ const SuperAdminDashboard = () => {
           </div>
 
           {/* Custom Summary Boxes (Active, Inactive, Water Low) */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.75rem' }}>
+          <div className="responsive-status-boxes">
             {statusSummaryBoxes.map((item, idx) => (
               <Link
                 key={idx}
@@ -610,7 +626,7 @@ const SuperAdminDashboard = () => {
             <p style={{ margin: '0.25rem 0 0 0', fontSize: '0.875rem' }}>All machines and sensors are reporting normal status.</p>
           </div>
         ) : (
-          <div style={{ overflowX: 'auto' }}>
+          <div className="table-scroll-wrap">
             <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.875rem' }}>
               <thead>
                 <tr style={{ borderBottom: '1px solid var(--border-color)', color: 'var(--text-secondary)' }}>
@@ -627,12 +643,14 @@ const SuperAdminDashboard = () => {
                   const isWater = alert.type === 'Water';
                   const isTemp = alert.type === 'Temperature';
                   const isOdour = alert.type === 'Odour';
+                  const isSmoke = alert.type === 'Smoke';
                   const typeIcon = isWater ? <Droplets size={16} color="#3b82f6" /> :
                     isTemp ? <Thermometer size={16} color="#f97316" /> :
                       isOdour ? <Wind size={16} color="#8b5cf6" /> :
-                        <AlertTriangle size={16} color="#ef4444" />;
+                        isSmoke ? <Flame size={16} color="#ef4444" /> :
+                          <AlertTriangle size={16} color="#ef4444" />;
 
-                  const severityColor = alert.severity === 'Critical' || alert.severity === 'High' ? '#ef4444' :
+                  const severityColor = (alert.severity === 'Danger' || alert.severity === 'Critical' || alert.severity === 'High') ? '#ef4444' :
                     alert.severity === 'Medium' ? '#f59e0b' : '#3b82f6';
 
                   const formatAlertTime = (timestamp) => {

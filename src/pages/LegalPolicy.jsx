@@ -35,10 +35,11 @@ const LegalPolicy = () => {
       backgroundColor: '#0f172a',
       color: '#e2e8f0',
       fontFamily: "'Segoe UI', Roboto, sans-serif",
-      padding: '2rem 1.5rem',
+      padding: 'clamp(1rem, 3vw, 2rem) clamp(0.75rem, 3vw, 1.5rem)',
       display: 'flex',
       flexDirection: 'column',
-      alignItems: 'center'
+      alignItems: 'center',
+      boxSizing: 'border-box'
     }}>
       {/* Header Container */}
       <div style={{
@@ -47,6 +48,8 @@ const LegalPolicy = () => {
         display: 'flex',
         justifyContent: 'space-between',
         alignItems: 'center',
+        flexWrap: 'wrap',
+        gap: '1rem',
         marginBottom: '2rem',
         paddingBottom: '1.25rem',
         borderBottom: '1px solid rgba(148, 163, 184, 0.15)'
@@ -124,15 +127,16 @@ const LegalPolicy = () => {
       </div>
 
       {/* Content Body */}
-      <div style={{
+      <div className="legal-body-card" style={{
         maxWidth: '960px',
         width: '100%',
         backgroundColor: '#1e293b',
         borderRadius: '16px',
-        padding: '2.5rem',
+        padding: 'clamp(1.25rem, 4vw, 2.5rem)',
         border: '1px solid #334155',
         boxShadow: '0 20px 40px rgba(0, 0, 0, 0.3)',
-        lineHeight: 1.7
+        lineHeight: 1.7,
+        boxSizing: 'border-box'
       }}>
         {activeTab === 'terms' && (
           <div>

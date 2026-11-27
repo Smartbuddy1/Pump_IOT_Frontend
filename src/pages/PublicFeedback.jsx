@@ -378,6 +378,8 @@ const PublicFeedback = () => {
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '0.5rem',
             marginBottom: '0.85rem'
           }}>
             <div style={{
@@ -472,7 +474,7 @@ const PublicFeedback = () => {
         </div>
 
         {/* Content Area */}
-        <div style={{ padding: '1.5rem' }}>
+        <div style={{ padding: 'clamp(1rem, 4vw, 1.5rem)' }}>
           {submitted ? (
             /* Thank You Success Screen */
             <div style={{ textAlign: 'center', padding: '2rem 1rem' }}>
@@ -565,7 +567,7 @@ const PublicFeedback = () => {
                   display: 'flex',
                   justifyContent: 'center',
                   alignItems: 'center',
-                  gap: '10px',
+                  gap: 'clamp(4px, 2vw, 10px)',
                   marginTop: '1rem',
                   marginBottom: '0.5rem'
                 }}>
@@ -589,7 +591,7 @@ const PublicFeedback = () => {
                         }}
                       >
                         <Star
-                          size={42}
+                          size={36}
                           fill={isFilled ? '#f59e0b' : 'transparent'}
                           color={isFilled ? '#f59e0b' : 'rgba(255, 255, 255, 0.3)'}
                           strokeWidth={1.75}
@@ -637,7 +639,7 @@ const PublicFeedback = () => {
 
                 <div style={{
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(2, 1fr)',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 145px), 1fr))',
                   gap: '10px'
                 }}>
                   {t.cleanlinessOptions.map((opt) => {
