@@ -27,17 +27,24 @@ const GenerateManual = () => {
   const [prefix, setPrefix] = useState('SBE');
   const [previewManual, setPreviewManual] = useState(null);
 
+  const [loadError, setLoadError] = useState(false);
+
   const fetchData = async () => {
     try {
       setLoading(true);
+      setLoadError(false);
       const [mRes, macRes] = await Promise.all([
-        api.get('/manuals').catch(() => ({ data: { data: [] } })),
-        api.get('/machines').catch(() => ({ data: { data: [] } }))
+        api.get('/manuals'),
+        api.get('/machines')
       ]);
       setManuals(Array.isArray(mRes.data?.data) ? mRes.data.data : []);
       setExistingMachines(Array.isArray(macRes.data?.data) ? macRes.data.data : []);
     } catch (err) {
       console.error('Error loading generated manuals:', err);
+      setLoadError(true);
+      toast.error(err.response?.data?.message || 'Unable to load manuals/machines list.', {
+        toastId: 'manuals-load-error'
+      });
     } finally {
       setLoading(false);
     }
@@ -52,6 +59,10 @@ const GenerateManual = () => {
   }, [isSuperAdmin]);
 
   const computeNextUniqueId = (chosenPrefix = prefix) => {
+    if (loadError) {
+      toast.error('Refresh manual registry first before auto-generating a Machine ID.');
+      return;
+    }
     const cleanPfx = chosenPrefix.toUpperCase();
     const allIds = new Set([
       ...manuals.map(m => String(m.machine_id || '').toUpperCase()),
@@ -107,12 +118,16 @@ const GenerateManual = () => {
         return;
       }
 
-      await exportMachineManualPDF(created, {
+      const pdfOk = await exportMachineManualPDF(created, {
         qrToken: created.qr_token,
         description: created.description
       });
 
-      toast.success(`1-Page Manual PDF generated for ${created.machine_id}!`);
+      if (pdfOk === false) {
+        toast.warn(`Manual created for ${created.machine_id}, but PDF download failed. Use Download PDF from the table below.`);
+      } else {
+        toast.success(`1-Page Manual PDF generated for ${created.machine_id}!`);
+      }
       setMachineId('');
       await fetchData();
     } catch (err) {
@@ -468,9 +483,15 @@ const GenerateManual = () => {
             <div className="modal-actions-row" style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
               <button
                 type="button"
-                onClick={() => {
-                  navigator.clipboard?.writeText(buildQrUrl(previewManual.machine_id, previewManual.qr_token));
-                  toast.success('QR Scan URL copied!');
+                onClick={async () => {
+                  const url = buildQrUrl(previewManual.machine_id, previewManual.qr_token);
+                  try {
+                    if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
+                    await navigator.clipboard.writeText(url);
+                    toast.success('QR Scan URL copied!');
+                  } catch {
+                    toast.info(`Copy this link manually: ${url}`);
+                  }
                 }}
                 style={{ flex: 1, padding: '0.65rem', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'var(--surface-bg)', color: 'var(--text-primary)', fontWeight: '600', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem' }}
               >

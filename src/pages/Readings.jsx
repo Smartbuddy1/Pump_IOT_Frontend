@@ -30,6 +30,7 @@ import { exportToPDF } from '../utils/exportUtils';
 import PrintHeader from '../components/PrintHeader';
 import PrintFooter from '../components/PrintFooter';
 import { useAuth } from '../context/AuthContext';
+import { getGeneratedByLabel } from '../utils/roleUtils';
 
 // Built-in Component Error Boundary for complete crash immunity
 class SafeViewBoundary extends Component {
@@ -84,14 +85,17 @@ const ReadingsContent = () => {
   const [secondsSinceLastPacket, setSecondsSinceLastPacket] = useState(0);
 
   // Fetch 2-day readings from backend API
-  const fetchReadings = async () => {
+  const [olderCursor, setOlderCursor] = useState(null);
+  const fetchReadings = async (beforeId = null) => {
     try {
       setLoading(true);
       const res = await api.get('/analytics/readings', {
-        params: { days: 'all', limit: 'all' }
+        params: { limit: 500, beforeId }
       });
       if (res.data?.success && Array.isArray(res.data.data)) {
-        setReadings(res.data.data);
+        const rows = res.data.data;
+        setReadings(prev => beforeId ? [...prev, ...rows] : rows);
+        setOlderCursor(rows.length === 500 ? rows.at(-1).id : null);
       }
     } catch (err) {
       console.error('Failed to load readings history:', err);
@@ -125,39 +129,42 @@ const ReadingsContent = () => {
 
       const newId = `live-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
       const parsedTemp = parseFloat(String(data.temperature ?? '').replace(/[^0-9.-]/g, ''));
-      const cleanTemp = !isNaN(parsedTemp) ? parsedTemp : 0;
+      const cleanTemp = !isNaN(parsedTemp) ? parsedTemp : null;
 
       const parsedHum = parseFloat(String(data.humidity ?? '').replace(/[^0-9.-]/g, ''));
-      const cleanHum = !isNaN(parsedHum) ? parsedHum : 0;
+      const cleanHum = !isNaN(parsedHum) ? parsedHum : null;
 
       const parsedVoc = parseFloat(String(data.odour ?? data.vocGas ?? '').replace(/[^0-9.-]/g, ''));
-      const cleanVoc = !isNaN(parsedVoc) ? parsedVoc : 0;
+      const cleanVoc = !isNaN(parsedVoc) ? parsedVoc : null;
 
       const parsedNh3 = parseFloat(String(data.nh3 ?? '').replace(/[^0-9.-]/g, ''));
-      const cleanNh3 = !isNaN(parsedNh3) ? parsedNh3 : 0;
+      const cleanNh3 = !isNaN(parsedNh3) ? parsedNh3 : null;
 
       const parsedH2s = parseFloat(String(data.h2s ?? '').replace(/[^0-9.-]/g, ''));
-      const cleanH2s = !isNaN(parsedH2s) ? parsedH2s : 0;
+      const cleanH2s = !isNaN(parsedH2s) ? parsedH2s : null;
 
       const parsedSmoke = parseFloat(String(data.smoke ?? data.smoke_level ?? '').replace(/[^0-9.-]/g, ''));
-      const cleanSmoke = !isNaN(parsedSmoke) ? parsedSmoke : 0;
+      const cleanSmoke = !isNaN(parsedSmoke) ? parsedSmoke : null;
 
       const newEntry = {
         id: newId,
-        machineId: String(data.machineId || 'SBE20001'),
+        machineId: String(data.machineId || 'Unknown'),
         temp: cleanTemp,
         humidity: cleanHum,
         vocGas: cleanVoc,
         nh3: cleanNh3,
         h2s: cleanH2s,
         smoke: cleanSmoke,
-        water: (data.water === 1 || data.water === '1' || String(data.water).toLowerCase() === 'normal') ? 'Normal' : (data.water === 0 || data.water === '0' || String(data.water).toLowerCase() === 'low' ? 'Low' : (data.water || 'Normal')),
+        water: (data.water === 1 || data.water === '1' || String(data.water).toLowerCase() === 'normal') ? 'Normal' : (data.water === 0 || data.water === '0' || String(data.water).toLowerCase() === 'low' ? 'Low' : (data.water ?? null)),
         timestamp: data.timestamp || new Date().toISOString(),
         isLiveStream: true
       };
 
       // Cap memory array to 2000 items so browser never runs out of memory or crashes
-      setReadings(prev => [newEntry, ...(Array.isArray(prev) ? prev : [])]);
+      setReadings(prev => {
+        const live = prev.filter(row => row.isLiveStream).slice(0, 499);
+        return [newEntry, ...live, ...prev.filter(row => !row.isLiveStream)];
+      });
       setSecondsSinceLastPacket(0);
 
       // If user is on page > 1, notify them instead of abruptly moving their scroll
@@ -292,14 +299,16 @@ const ReadingsContent = () => {
   // Safe Latest reading for KPI cards (strictly respects current filter/machine without fake fallback values)
   const latest = (filteredReadings && filteredReadings.length > 0) ? filteredReadings[0] : {
     machineId: selectedMachine !== 'All' ? selectedMachine : 'No Active Telemetry',
-    temp: 0,
-    humidity: 0,
-    vocGas: 0,
-    nh3: 0,
-    h2s: 0,
-    smoke: 0,
+    temp: null,
+    humidity: null,
+    vocGas: null,
+    nh3: null,
+    h2s: null,
+    smoke: null,
     timestamp: null
   };
+
+  const hasReadingVal = (val) => val !== undefined && val !== null && String(val).trim() !== '';
 
   // Format date helper with robust fallback
   const formatDate = (isoStr) => {
@@ -336,7 +345,7 @@ const ReadingsContent = () => {
 
   // Helper to normalize water level
   const getWaterLabel = (water) => {
-    if (water === undefined || water === null) return 'Normal';
+    if (water == null || water === '') return 'Unavailable';
     const s = String(water).trim().toLowerCase();
     if (s === 'low' || s === '0' || s === 'refill' || s === 'danger') return 'Low';
     if (s === 'normal' || s === '1' || s === 'ok') return 'Normal';
@@ -357,21 +366,21 @@ const ReadingsContent = () => {
     }
     const targetMachineId = (selectedMachine && selectedMachine !== 'All')
       ? selectedMachine
-      : (filteredReadings[0]?.machineId || 'SBE20001');
+      : 'All Machines';
 
-    // MACHINE ID is displayed prominently in header instead of repeating on each row
-    const columns = ['#', 'TIMESTAMP', 'TEMP (°C)', 'HUMIDITY (%)', 'VOC GAS (PPM)', 'NH3 (PPM)', 'H2S (PPM)', 'SMOKE (PPM)', 'WATER LEVEL'];
+    const columns = ['#', 'MACHINE ID', 'TIMESTAMP', 'TEMP (°C)', 'HUMIDITY (%)', 'VOC GAS (PPM)', 'NH3 (PPM)', 'H2S (PPM)', 'SMOKE (PPM)', 'WATER LEVEL'];
     const rows = filteredReadings.map((r, i) => {
       const dt = formatDate(r.timestamp);
       return [
         i + 1,
+        r.machineId || '—',
         `${dt.date} ${dt.time}`,
-        `${r.temp ?? '-'}°C`,
-        `${r.humidity ?? '-'}%`,
-        `${r.vocGas ?? '-'} PPM`,
-        `${r.nh3 ?? '-'} PPM`,
-        `${r.h2s ?? '-'} PPM`,
-        `${r.smoke ?? 0} PPM`,
+        hasReadingVal(r.temp) ? `${r.temp}°C` : '—',
+        hasReadingVal(r.humidity) ? `${r.humidity}%` : '—',
+        hasReadingVal(r.vocGas) ? `${r.vocGas} PPM` : '—',
+        hasReadingVal(r.nh3) ? `${r.nh3} PPM` : '—',
+        hasReadingVal(r.h2s) ? `${r.h2s} PPM` : '—',
+        hasReadingVal(r.smoke) ? `${r.smoke} PPM` : '—',
         getWaterLabel(r.water)
       ];
     });
@@ -383,7 +392,7 @@ const ReadingsContent = () => {
       {
         machineId: targetMachineId,
         machineName: targetMachineId,
-        generatedBy: 'Super Admin'
+        generatedBy: getGeneratedByLabel(user)
       }
     );
   };
@@ -394,16 +403,35 @@ const ReadingsContent = () => {
       alert('No readings available to export.');
       return;
     }
+    const safeCsvCell = (val) => {
+      if (val == null) return '';
+      let s = String(val);
+      if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+      return `"${s.replace(/"/g, '""')}"`;
+    };
     const headers = ['Index,Timestamp,MachineID,Temperature_C,Humidity_Percent,VOC_Gas_PPM,NH3_PPM,H2S_PPM,Smoke_PPM,Water_Level'];
     const csvRows = filteredReadings.map((r, i) => {
       const dt = formatDate(r.timestamp);
-      return `${i + 1},"${dt.date} ${dt.time}",${r.machineId || 'SBE20001'},${r.temp ?? ''},${r.humidity ?? ''},${r.vocGas ?? ''},${r.nh3 ?? ''},${r.h2s ?? ''},${r.smoke ?? 0},${getWaterLabel(r.water)}`;
+      return [
+        i + 1,
+        safeCsvCell(`${dt.date} ${dt.time}`),
+        safeCsvCell(r.machineId || ''),
+        r.temp ?? '',
+        r.humidity ?? '',
+        r.vocGas ?? '',
+        r.nh3 ?? '',
+        r.h2s ?? '',
+        r.smoke ?? '',
+        safeCsvCell(getWaterLabel(r.water))
+      ].join(',');
     });
     const blob = new Blob([[headers, ...csvRows].join('\n')], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
+    const now = new Date();
+    const localYmd = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
     link.href = url;
-    link.download = `PCB_Readings_2Days_${new Date().toISOString().split('T')[0]}.csv`;
+    link.download = `PCB_Readings_2Days_${localYmd}.csv`;
     link.click();
     URL.revokeObjectURL(url);
   };
@@ -572,7 +600,9 @@ const ReadingsContent = () => {
             <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', fontWeight: '600' }}>Live Temperature</span>
             <Thermometer size={18} color="#f59e0b" />
           </div>
-          <div style={{ fontSize: '1.35rem', fontWeight: '800', color: '#d97706' }}>{latest.temp}°C</div>
+          <div style={{ fontSize: '1.35rem', fontWeight: '800', color: '#d97706' }}>
+            {hasReadingVal(latest.temp) ? `${latest.temp}°C` : '—'}
+          </div>
           <span style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>Baseline 20-35°C</span>
         </div>
 
@@ -582,7 +612,9 @@ const ReadingsContent = () => {
             <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', fontWeight: '600' }}>Live Humidity</span>
             <Droplets size={18} color="#3b82f6" />
           </div>
-          <div style={{ fontSize: '1.35rem', fontWeight: '800', color: '#2563eb' }}>{latest.humidity}%</div>
+          <div style={{ fontSize: '1.35rem', fontWeight: '800', color: '#2563eb' }}>
+            {hasReadingVal(latest.humidity) ? `${latest.humidity}%` : '—'}
+          </div>
           <span style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>Relative Humidity</span>
         </div>
 
@@ -592,7 +624,9 @@ const ReadingsContent = () => {
             <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', fontWeight: '600' }}>Live VOC Gas</span>
             <Wind size={18} color="#10b981" />
           </div>
-          <div style={{ fontSize: '1.35rem', fontWeight: '800', color: '#059669' }}>{latest.vocGas} <span style={{ fontSize: '0.85rem' }}>PPM</span></div>
+          <div style={{ fontSize: '1.35rem', fontWeight: '800', color: '#059669' }}>
+            {hasReadingVal(latest.vocGas) ? <>{latest.vocGas} <span style={{ fontSize: '0.85rem' }}>PPM</span></> : '—'}
+          </div>
           <span style={{ fontSize: '0.72rem', color: '#10b981', fontWeight: '600' }}>Odour / TVOC Sensor</span>
         </div>
 
@@ -602,7 +636,9 @@ const ReadingsContent = () => {
             <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', fontWeight: '600' }}>Live NH3</span>
             <CloudRain size={18} color="#0ea5e9" />
           </div>
-          <div style={{ fontSize: '1.35rem', fontWeight: '800', color: '#0284c7' }}>{latest.nh3} <span style={{ fontSize: '0.85rem' }}>PPM</span></div>
+          <div style={{ fontSize: '1.35rem', fontWeight: '800', color: '#0284c7' }}>
+            {hasReadingVal(latest.nh3) ? <>{latest.nh3} <span style={{ fontSize: '0.85rem' }}>PPM</span></> : '—'}
+          </div>
           <span style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>Ammonia Level</span>
         </div>
 
@@ -612,7 +648,9 @@ const ReadingsContent = () => {
             <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', fontWeight: '600' }}>Live H2S</span>
             <Waves size={18} color="#8b5cf6" />
           </div>
-          <div style={{ fontSize: '1.35rem', fontWeight: '800', color: '#7c3aed' }}>{latest.h2s} <span style={{ fontSize: '0.85rem' }}>PPM</span></div>
+          <div style={{ fontSize: '1.35rem', fontWeight: '800', color: '#7c3aed' }}>
+            {hasReadingVal(latest.h2s) ? <>{latest.h2s} <span style={{ fontSize: '0.85rem' }}>PPM</span></> : '—'}
+          </div>
           <span style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>Hydrogen Sulfide</span>
         </div>
 
@@ -622,9 +660,11 @@ const ReadingsContent = () => {
             <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', fontWeight: '600' }}>Live Smoke</span>
             <Flame size={18} color="#ef4444" />
           </div>
-          <div style={{ fontSize: '1.35rem', fontWeight: '800', color: (Number(latest.smoke ?? 0) >= 300) ? '#dc2626' : '#ea580c' }}>{latest.smoke ?? 0} <span style={{ fontSize: '0.85rem' }}>PPM</span></div>
-          <span style={{ fontSize: '0.72rem', color: (Number(latest.smoke ?? 0) >= 300) ? '#ef4444' : 'var(--text-secondary)', fontWeight: (Number(latest.smoke ?? 0) >= 300) ? '700' : '400' }}>
-            {(Number(latest.smoke ?? 0) >= 300) ? 'Smoke Alert' : 'Smoke Particulate'}
+          <div style={{ fontSize: '1.35rem', fontWeight: '800', color: (hasReadingVal(latest.smoke) && Number(latest.smoke) >= 300) ? '#dc2626' : '#ea580c' }}>
+            {hasReadingVal(latest.smoke) ? <>{latest.smoke} <span style={{ fontSize: '0.85rem' }}>PPM</span></> : '—'}
+          </div>
+          <span style={{ fontSize: '0.72rem', color: (hasReadingVal(latest.smoke) && Number(latest.smoke) >= 300) ? '#ef4444' : 'var(--text-secondary)', fontWeight: (hasReadingVal(latest.smoke) && Number(latest.smoke) >= 300) ? '700' : '400' }}>
+            {(hasReadingVal(latest.smoke) && Number(latest.smoke) >= 300) ? 'Smoke Alert' : 'Smoke Particulate'}
           </span>
         </div>
       </div>
@@ -743,7 +783,7 @@ const ReadingsContent = () => {
         {/* Right Buttons */}
         <div className="page-header-actions" style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
           <button
-            onClick={fetchReadings}
+            onClick={() => fetchReadings()}
             disabled={loading}
             title="Refresh 2-day readings"
             style={{
@@ -888,7 +928,7 @@ const ReadingsContent = () => {
                           border: '1px solid rgba(139, 92, 246, 0.25)'
                         }}>
                           <Cpu size={14} />
-                          {r.machineId || 'SBE20001'}
+                          {r.machineId || 'Unknown'}
                         </span>
                       </td>
 
@@ -904,7 +944,7 @@ const ReadingsContent = () => {
                           color: '#d97706',
                           border: '1px solid rgba(245, 158, 11, 0.3)'
                         }}>
-                          {r.temp ?? '-'}°C
+                          {hasReadingVal(r.temp) ? `${r.temp}°C` : '—'}
                         </span>
                       </td>
 
@@ -920,7 +960,7 @@ const ReadingsContent = () => {
                           color: '#2563eb',
                           border: '1px solid rgba(59, 130, 246, 0.3)'
                         }}>
-                          {r.humidity ?? '-'}%
+                          {hasReadingVal(r.humidity) ? `${r.humidity}%` : '—'}
                         </span>
                       </td>
 
@@ -936,7 +976,7 @@ const ReadingsContent = () => {
                           color: '#059669',
                           border: '1px solid rgba(16, 185, 129, 0.3)'
                         }}>
-                          {r.vocGas ?? '-'} <span style={{ fontSize: '0.72rem' }}>PPM</span>
+                          {hasReadingVal(r.vocGas) ? <>{r.vocGas} <span style={{ fontSize: '0.72rem' }}>PPM</span></> : '—'}
                         </span>
                       </td>
 
@@ -952,7 +992,7 @@ const ReadingsContent = () => {
                           color: '#0284c7',
                           border: '1px solid rgba(14, 165, 233, 0.3)'
                         }}>
-                          {r.nh3 ?? '-'} <span style={{ fontSize: '0.72rem' }}>PPM</span>
+                          {hasReadingVal(r.nh3) ? <>{r.nh3} <span style={{ fontSize: '0.72rem' }}>PPM</span></> : '—'}
                         </span>
                       </td>
 
@@ -968,7 +1008,7 @@ const ReadingsContent = () => {
                           color: '#7c3aed',
                           border: '1px solid rgba(139, 92, 246, 0.3)'
                         }}>
-                          {r.h2s ?? '-'} <span style={{ fontSize: '0.72rem' }}>PPM</span>
+                          {hasReadingVal(r.h2s) ? <>{r.h2s} <span style={{ fontSize: '0.72rem' }}>PPM</span></> : '—'}
                         </span>
                       </td>
 
@@ -980,11 +1020,11 @@ const ReadingsContent = () => {
                           borderRadius: '8px',
                           fontWeight: '800',
                           fontSize: '0.92rem',
-                          backgroundColor: (Number(r.smoke ?? 0) >= 300) ? 'rgba(239, 68, 68, 0.16)' : 'rgba(249, 115, 22, 0.12)',
-                          color: (Number(r.smoke ?? 0) >= 300) ? '#dc2626' : '#ea580c',
-                          border: `1px solid ${(Number(r.smoke ?? 0) >= 300) ? 'rgba(239, 68, 68, 0.35)' : 'rgba(249, 115, 22, 0.3)'}`
+                          backgroundColor: (hasReadingVal(r.smoke) && Number(r.smoke) >= 300) ? 'rgba(239, 68, 68, 0.16)' : 'rgba(249, 115, 22, 0.12)',
+                          color: (hasReadingVal(r.smoke) && Number(r.smoke) >= 300) ? '#dc2626' : '#ea580c',
+                          border: `1px solid ${(hasReadingVal(r.smoke) && Number(r.smoke) >= 300) ? 'rgba(239, 68, 68, 0.35)' : 'rgba(249, 115, 22, 0.3)'}`
                         }}>
-                          {r.smoke ?? 0} <span style={{ fontSize: '0.72rem' }}>PPM</span>
+                          {hasReadingVal(r.smoke) ? <>{r.smoke} <span style={{ fontSize: '0.72rem' }}>PPM</span></> : '—'}
                         </span>
                       </td>
 
@@ -993,6 +1033,7 @@ const ReadingsContent = () => {
                         {(() => {
                           const wLabel = getWaterLabel(r.water);
                           const isLow = wLabel === 'Low';
+                          const isUnavail = wLabel === 'Unavailable';
                           return (
                             <span style={{
                               display: 'inline-flex',
@@ -1002,9 +1043,9 @@ const ReadingsContent = () => {
                               borderRadius: '8px',
                               fontWeight: '800',
                               fontSize: '0.85rem',
-                              backgroundColor: isLow ? 'rgba(239, 68, 68, 0.12)' : 'rgba(16, 185, 129, 0.12)',
-                              color: isLow ? '#dc2626' : '#059669',
-                              border: `1px solid ${isLow ? 'rgba(239, 68, 68, 0.3)' : 'rgba(16, 185, 129, 0.3)'}`
+                              backgroundColor: isUnavail ? 'rgba(148, 163, 184, 0.14)' : (isLow ? 'rgba(239, 68, 68, 0.12)' : 'rgba(16, 185, 129, 0.12)'),
+                              color: isUnavail ? 'var(--text-secondary)' : (isLow ? '#dc2626' : '#059669'),
+                              border: `1px solid ${isUnavail ? 'rgba(148, 163, 184, 0.3)' : (isLow ? 'rgba(239, 68, 68, 0.3)' : 'rgba(16, 185, 129, 0.3)')}`
                             }}>
                               <Droplets size={13} />
                               {wLabel}
@@ -1039,7 +1080,8 @@ const ReadingsContent = () => {
         }}>
           {/* Total Count Info */}
           <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', fontWeight: '500' }}>
-            Showing <b>{filteredReadings.length === 0 ? 0 : (currentPage - 1) * itemsPerPage + 1}</b> to <b>{Math.min(filteredReadings.length, currentPage * itemsPerPage)}</b> of <b>{filteredReadings.length}</b> total PCB readings ({dayFilter === 'All' ? 'Last 2 Days' : dayFilter})
+            {olderCursor && <button type="button" disabled={loading} onClick={() => fetchReadings(olderCursor)}>Load older readings</button>}
+            Showing <b>{filteredReadings.length === 0 ? 0 : (currentPage - 1) * itemsPerPage + 1}</b> to <b>{Math.min(filteredReadings.length, currentPage * itemsPerPage)}</b> of <b>{filteredReadings.length}</b> loaded readings ({dayFilter})
           </div>
 
           {/* Pagination Navigation & Jump Form */}

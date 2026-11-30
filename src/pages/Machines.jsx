@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Cpu, Search, Edit, Trash2, Plus, Eye, EyeOff, X, Wifi, WifiOff, MapPin, Calendar, CheckSquare, Settings2, FileText, Download, FileDown, AlertTriangle, Star, CheckCircle2, Sparkles, ShieldCheck, Activity, QrCode } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
@@ -13,10 +13,22 @@ import { matchesMachineQuery } from '../utils/machineSearchUtils';
 import { calculateMachineRating } from '../components/TopRatedMachinesCard';
 import { RegisterMachineFormFields } from '../components/RegisterMachineFormModal';
 import { socket } from '../hooks/useSocket';
+import {
+  isSuperAdminUser,
+  isOmcAdminUser,
+  isRoLevelUser,
+  resolveAssignedOmc,
+  getGeneratedByLabel,
+} from '../utils/roleUtils';
 
 const Machines = () => {
   const location = useLocation();
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const isSuperAdmin = isSuperAdminUser(user);
+  const isOmcAdmin = isOmcAdminUser(user);
+  const isRoUser = isRoLevelUser(user);
+  const userOmcId = user?.omcId || user?.omc_id;
   const searchParams = new URLSearchParams(location.search);
   const statusFilter = searchParams.get('status');
 
@@ -47,13 +59,13 @@ const Machines = () => {
       if (typeof el.showPicker === 'function') {
         el.showPicker();
       }
-    } catch (_) {}
+    } catch (_) { }
   };
-  
+
   // formData includes new fields for IoT
-  const [formData, setFormData] = useState({ 
-    id: '', 
-    status: 'Inactive', 
+  const [formData, setFormData] = useState({
+    id: '',
+    status: 'Inactive',
     roId: '',
     toiletId: '',
     toiletType: 'E2T Eco-Toilet',
@@ -66,9 +78,9 @@ const Machines = () => {
     odourLimitLow: '30',
     odourLimitMedium: '60',
     odourLimitDanger: '90',
-    liveNh3: '0',
-    liveH2s: '0',
-    liveSmoke: '0',
+    liveNh3: '',
+    liveH2s: '',
+    liveSmoke: '',
     nh3LimitLow: '25',
     nh3LimitDanger: '50',
     h2sLimitLow: '10',
@@ -79,9 +91,10 @@ const Machines = () => {
 
   // Load ROs and OMCs for dynamic client linking
   const [roList, setRoList] = useState([]);
+  const roListRef = useRef([]);
   const [omcList, setOmcList] = useState([]);
   const [toiletList, setToiletList] = useState([]);
-  const [alertsList, setAlertsList] = useState([]);
+  const [rawAlerts, setRawAlerts] = useState([]);
 
   useEffect(() => {
     const fetchData = async () => {
@@ -91,26 +104,20 @@ const Machines = () => {
           api.get('/omc').catch(() => ({ data: { data: [] } })),
           api.get('/alerts').catch(() => ({ data: { data: [] } }))
         ]);
-        
+
         if (roRes.data?.data) {
-          // Keep clean ID, db_id, name, and omcId
-          setRoList(roRes.data.data.map(r => ({ ...r, id: r.id, db_id: r.id, omcId: r.omc_id })));
+          const mappedRos = roRes.data.data.map(r => ({ ...r, id: r.id, db_id: r.id, omcId: r.omc_id }));
+          roListRef.current = mappedRos;
+          setRoList(mappedRos);
         }
         if (omcRes.data?.data) {
           setOmcList(omcRes.data.data);
         }
         if (alertsRes.data?.data || alertsRes.data) {
-          const rawAlerts = Array.isArray(alertsRes.data?.data)
+          const list = Array.isArray(alertsRes.data?.data)
             ? alertsRes.data.data
             : (Array.isArray(alertsRes.data) ? alertsRes.data : []);
-          const consAlerts = getConsolidatedAlerts({
-            rawAlerts,
-            machines: [],
-            ros: roRes.data?.data || [],
-            omcs: omcRes.data?.data || [],
-            user
-          });
-          setAlertsList(consAlerts);
+          setRawAlerts(list);
         }
       } catch (err) {
         console.error("Error fetching auxiliary data:", err);
@@ -122,81 +129,43 @@ const Machines = () => {
   const [machines, setMachines] = useState([]);
   const [loading, setLoading] = useState(true);
 
+  const alertsList = useMemo(() => getConsolidatedAlerts({
+    rawAlerts,
+    machines,
+    ros: roList,
+    omcs: omcList,
+    user
+  }), [rawAlerts, machines, roList, omcList, user]);
+
   const fetchMachines = async () => {
     try {
       const response = await api.get('/machines');
       const data = response.data;
-      
+
       if (data && data.success && Array.isArray(data.data)) {
+        const currentRos = roListRef.current || [];
         // Map backend DB fields to frontend component state
         const mappedMachines = data.data.map(m => {
-          let rawTemp = m.live_temp ?? m.liveTemp ?? m.tempLimitMedium ?? '28';
-          let cleanTemp = String(rawTemp).replace(/[^0-9.-]/g, '');
-          if (cleanTemp === '26' && m.tempLimitMedium && String(m.tempLimitMedium) !== '26') {
-            cleanTemp = String(m.tempLimitMedium);
-          }
-          const tempVal = cleanTemp ? `${cleanTemp}°C` : '28°C';
-
-          let rawHumidity = m.live_humidity ?? m.liveHumidity ?? m.humidityLimitMedium ?? '50';
-          let cleanHumidity = String(rawHumidity).replace(/[^0-9.-]/g, '');
-          if (cleanHumidity === '30' && m.humidityLimitMedium && String(m.humidityLimitMedium) !== '30') {
-            cleanHumidity = String(m.humidityLimitMedium);
-          }
-          const humidityVal = cleanHumidity ? `${cleanHumidity}%` : '50%';
-
-          const rawWater = m.live_water ?? m.liveWater ?? 'Normal';
-          const cleanWater = String(rawWater).replace('%', '').trim().toLowerCase();
-          const numWater = parseInt(cleanWater, 10);
-          const isExplicitZeroPercent = String(rawWater).includes('%') && numWater === 0;
-          const waterVal = (cleanWater === 'empty' || isExplicitZeroPercent)
-            ? 'Empty'
-            : ((cleanWater === 'low' || (!isNaN(numWater) && String(rawWater).includes('%') && numWater <= 25))
-                ? 'Low'
-                : 'Normal');
-
-          let rawOdour = m.live_odour ?? m.liveOdour ?? m.odourLimitMedium ?? '40';
-          let cleanOdour = String(rawOdour).replace(/[^0-9.-]/g, '');
-          if (cleanOdour === '40' && m.odourLimitMedium && String(m.odourLimitMedium) !== '40') {
-            cleanOdour = String(m.odourLimitMedium);
-          }
-          const odourVal = cleanOdour ? `${cleanOdour} PPM` : (String(rawOdour).toLowerCase() === 'normal' ? 'Normal' : `${rawOdour} PPM`);
-
-          let rawNh3 = m.live_nh3 ?? m.liveNh3;
-          let cleanNh3 = (rawNh3 !== undefined && rawNh3 !== null && String(rawNh3).trim() !== '') ? String(rawNh3).replace(/[^0-9.-]/g, '') : '';
-          if (cleanNh3 === '' && cleanOdour !== '') {
-            const oNum = parseFloat(cleanOdour);
-            cleanNh3 = isNaN(oNum) || oNum <= 40 ? '0' : String(Math.round((oNum - 40) * 0.55));
-          }
-          const nh3Val = cleanNh3 !== '' ? `${cleanNh3} PPM` : '0 PPM';
-
-          let rawH2s = m.live_h2s ?? m.liveH2s;
-          let cleanH2s = (rawH2s !== undefined && rawH2s !== null && String(rawH2s).trim() !== '') ? String(rawH2s).replace(/[^0-9.-]/g, '') : '';
-          if (cleanH2s === '' && cleanOdour !== '') {
-            const oNum = parseFloat(cleanOdour);
-            cleanH2s = isNaN(oNum) || oNum <= 40 ? '0' : String(Math.round((oNum - 40) * 0.35));
-          }
-          const h2sVal = cleanH2s !== '' ? `${cleanH2s} PPM` : '0 PPM';
-
-          let rawSmoke = m.live_smoke ?? m.liveSmoke;
-          let cleanSmoke = (rawSmoke !== undefined && rawSmoke !== null && String(rawSmoke).trim() !== '') ? String(rawSmoke).replace(/[^0-9.-]/g, '') : '0';
-          if (cleanSmoke === '') cleanSmoke = '0';
-          const smokeVal = `${cleanSmoke} PPM`;
+          const display = (raw, unit) => {
+            const value = Number.parseFloat(raw);
+            return Number.isFinite(value) ? String(value) + unit : '—';
+          };
+          const tempVal = display(m.live_temp, '°C');
+          const humidityVal = display(m.live_humidity, '%');
+          const waterVal = m.live_water ?? '—';
+          const odourVal = display(m.live_odour, ' PPM');
+          const nh3Val = display(m.live_nh3, ' PPM');
+          const h2sVal = display(m.live_h2s, ' PPM');
+          const smokeVal = display(m.live_smoke, ' PPM');
 
           let resolvedRoId = m.ro_id ?? m.roId;
-          const matchedRoObj = roList.find(r => 
-            String(r.id) === String(resolvedRoId) || 
+          const matchedRoObj = currentRos.find(r =>
+            String(r.id) === String(resolvedRoId) ||
             String(r.db_id) === String(resolvedRoId) ||
             (r.name && r.name.toLowerCase() === String(resolvedRoId).toLowerCase())
           );
           if (matchedRoObj) {
             resolvedRoId = matchedRoObj.id;
-          } else {
-            const cleanRo = parseInt(String(resolvedRoId).replace(/[^0-9]/g, ''), 10);
-            if (!resolvedRoId || isNaN(cleanRo)) {
-              if (String(m.name || m.id).includes('102')) resolvedRoId = 1;
-              else if (String(m.name || m.id).includes('103')) resolvedRoId = 4;
-              else resolvedRoId = 1;
-            }
           }
 
           const isParentRoInactive = (m.ro_status && String(m.ro_status).toLowerCase() === 'inactive') || (matchedRoObj && String(matchedRoObj.status || '').toLowerCase() === 'inactive');
@@ -204,13 +173,15 @@ const Machines = () => {
           const isMActive = rawMStatus === 'active' || rawMStatus === 'running' || rawMStatus === 'online' || rawMStatus === 'operational';
           const effectiveStatus = isParentRoInactive ? 'Inactive' : (isMActive ? 'Active' : 'Inactive');
 
-          let rawName = m.name || m.id || `SBP2T${100 + Number(m.db_id || 1)}`;
-          let cleanMachineName = String(rawName).replace(/SBE2T/gi, 'SBP2T');
+          let rawName = m.name || m.id || `Machine-${m.db_id || ''}`;
+          let cleanMachineName = String(rawName);
           return {
             db_id: m.db_id || m.id,
             id: cleanMachineName,
             name: cleanMachineName,
             roId: resolvedRoId,
+            roName: m.ro_name || matchedRoObj?.name || '',
+            omcName: m.omc_name || '',
             ro_status: m.ro_status || matchedRoObj?.status || 'Active',
             type: m.type || 'Dispenser',
             status: effectiveStatus,
@@ -221,13 +192,13 @@ const Machines = () => {
             liveNh3: nh3Val,
             liveH2s: h2sVal,
             liveSmoke: smokeVal,
-            live_temp: cleanTemp || '28',
+            live_temp: m.live_temp,
             live_water: waterVal,
-            live_humidity: cleanHumidity || '50',
-            live_odour: cleanOdour || '40',
-            live_nh3: cleanNh3 || '0',
-            live_h2s: cleanH2s || '0',
-            live_smoke: cleanSmoke || '0',
+            live_humidity: m.live_humidity,
+            live_odour: m.live_odour,
+            live_nh3: m.live_nh3,
+            live_h2s: m.live_h2s,
+            live_smoke: m.live_smoke,
             wifiName: m.wifi_name || m.wifiName || '',
             wifiPassword: m.wifi_password || m.wifiPassword || '',
             installDate: toLocalYMD(m.install_date || m.installDate || m.created_at || ''),
@@ -254,63 +225,105 @@ const Machines = () => {
       }
     } catch (err) {
       console.error("Error fetching machines:", err);
+      toast.error(err.response?.data?.message || 'Unable to load machines list.');
     } finally {
       setLoading(false);
     }
   };
 
+  const fetchMachinesTimerRef = useRef(null);
+  const triggerFetchMachines = () => {
+    if (fetchMachinesTimerRef.current) return;
+    fetchMachinesTimerRef.current = setTimeout(() => {
+      fetchMachinesTimerRef.current = null;
+      fetchMachines();
+    }, 1000);
+  };
+
   useEffect(() => {
     fetchMachines();
-    // Auto-refresh telemetry every 10 seconds
-    const interval = setInterval(fetchMachines, 10000);
+    // Safety fallback poll every 60 seconds (real-time updates arrive over Socket.IO)
+    const interval = setInterval(fetchMachines, 60000);
 
     const handleLiveTelemetry = (data) => {
       if (!data || !data.machineId) return;
       const targetId = String(data.machineId).toLowerCase().trim();
-      const normTarget = targetId.replace(/o/g, '0');
 
-      setMachines(prev => (Array.isArray(prev) ? prev : []).map(m => {
-        const mName = String(m.name || m.id || '').toLowerCase().trim();
-        const normMName = mName.replace(/o/g, '0');
-        if (mName === targetId || normMName === normTarget) {
-          const rawO = data.odour !== undefined ? data.odour : m.liveOdour;
-          const cleanO = String(rawO || '').replace(/[^0-9.-]/g, '');
-          const odourStr = cleanO ? `${cleanO} PPM` : 'Normal';
+      setMachines(prev => {
+        const list = Array.isArray(prev) ? prev : [];
+        const exists = list.some(m => {
+          const mName = String(m.name || m.id || '').toLowerCase().trim();
+          return mName === targetId;
+        });
 
-          const rawNh3 = data.nh3 !== undefined ? data.nh3 : m.liveNh3;
-          const cleanNh3 = String(rawNh3 || '').replace(/[^0-9.-]/g, '');
-          const nh3Str = cleanNh3 ? `${cleanNh3} PPM` : '0 PPM';
-
-          const rawH2s = data.h2s !== undefined ? data.h2s : m.liveH2s;
-          const cleanH2s = String(rawH2s || '').replace(/[^0-9.-]/g, '');
-          const h2sStr = cleanH2s ? `${cleanH2s} PPM` : '0 PPM';
-
-          const rawSmoke = data.smoke !== undefined ? data.smoke : m.liveSmoke;
-          const cleanSmoke = String(rawSmoke || '').replace(/[^0-9.-]/g, '');
-          const smokeStr = cleanSmoke ? `${cleanSmoke} PPM` : '0 PPM';
-
-          return {
-            ...m,
-            liveTemp: data.temperature || m.liveTemp,
-            liveWater: data.water || m.liveWater,
-            liveHumidity: data.humidity || m.liveHumidity,
-            liveOdour: odourStr,
-            liveNh3: nh3Str,
-            liveH2s: h2sStr,
-            liveSmoke: smokeStr,
-            live_smoke: cleanSmoke || m.live_smoke || '0',
-            status: 'Active'
-          };
+        if (!exists) {
+          triggerFetchMachines();
+          return list;
         }
-        return m;
-      }));
+
+        return list.map(m => {
+          const mName = String(m.name || m.id || '').toLowerCase().trim();
+          if (mName === targetId) {
+            const rawO = data.odour !== undefined ? data.odour : m.liveOdour;
+            const cleanO = String(rawO ?? '').replace(/[^0-9.-]/g, '');
+            const odourStr = cleanO ? `${cleanO} PPM` : '—';
+
+            const rawNh3 = data.nh3 !== undefined ? data.nh3 : m.liveNh3;
+            const cleanNh3 = String(rawNh3 ?? '').replace(/[^0-9.-]/g, '');
+            const nh3Str = cleanNh3 ? `${cleanNh3} PPM` : '—';
+
+            const rawH2s = data.h2s !== undefined ? data.h2s : m.liveH2s;
+            const cleanH2s = String(rawH2s ?? '').replace(/[^0-9.-]/g, '');
+            const h2sStr = cleanH2s ? `${cleanH2s} PPM` : '—';
+
+            const rawSmoke = data.smoke !== undefined ? data.smoke : m.liveSmoke;
+            const cleanSmoke = String(rawSmoke ?? '').replace(/[^0-9.-]/g, '');
+            const smokeStr = cleanSmoke ? `${cleanSmoke} PPM` : '—';
+
+            const formatWithUnit = (val, unit, fallback) => {
+              if (val === undefined || val === null || val === '') return fallback || '—';
+              const s = String(val).trim();
+              return unit && !s.includes(unit.trim()) ? `${s}${unit}` : s;
+            };
+            return {
+              ...m,
+              liveTemp: data.temperature !== undefined ? formatWithUnit(data.temperature, '°C', m.liveTemp) : (m.liveTemp ?? '—'),
+              live_temp: data.temperature ?? m.live_temp,
+              liveWater: data.water ?? m.liveWater ?? '—',
+              live_water: data.water ?? m.live_water,
+              liveHumidity: data.humidity !== undefined ? formatWithUnit(data.humidity, '%', m.liveHumidity) : (m.liveHumidity ?? '—'),
+              live_humidity: data.humidity ?? m.live_humidity,
+              liveOdour: odourStr,
+              live_odour: data.odour ?? m.live_odour,
+              liveNh3: nh3Str,
+              live_nh3: data.nh3 ?? m.live_nh3,
+              liveH2s: h2sStr,
+              live_h2s: data.h2s ?? m.live_h2s,
+              liveSmoke: smokeStr,
+              live_smoke: cleanSmoke || m.live_smoke,
+              status: String(m.ro_status || '').toLowerCase() === 'inactive' ? 'Inactive' : 'Active'
+            };
+          }
+          return m;
+        });
+      });
+    };
+
+    const handleMachineDeleted = () => {
+      triggerFetchMachines();
     };
 
     socket.on('live_data_update', handleLiveTelemetry);
+    socket.on('machine_deleted', handleMachineDeleted);
 
     return () => {
       clearInterval(interval);
+      if (fetchMachinesTimerRef.current) {
+        clearTimeout(fetchMachinesTimerRef.current);
+        fetchMachinesTimerRef.current = null;
+      }
       socket.off('live_data_update', handleLiveTelemetry);
+      socket.off('machine_deleted', handleMachineDeleted);
     };
   }, []);
 
@@ -319,7 +332,7 @@ const Machines = () => {
     if (!roId && roId !== 0) return null;
     const rawStr = String(roId).trim();
     const cleanNum = parseInt(rawStr.replace(/[^0-9]/g, ''), 10);
-    
+
     return roList.find(r => {
       if (!r) return false;
       const rNum = parseInt(String(r.id ?? r.db_id).replace(/[^0-9]/g, ''), 10);
@@ -391,7 +404,7 @@ const Machines = () => {
       if (parts.length === 3 && parts[0].length === 4) {
         return `${parts[2]}/${parts[1]}/${parts[0]}`;
       }
-    } catch (e) {}
+    } catch (e) { }
     return String(d);
   };
 
@@ -407,7 +420,7 @@ const Machines = () => {
     return alertsList.filter(a => {
       const aId = String(a.machineName || a.machineId || a.machine_id || '').trim().toLowerCase();
       if (!aId || !mId) return false;
-      return aId === mId || (aId.replace(/\D/g, '') !== '' && aId.replace(/\D/g, '') === mId.replace(/\D/g, ''));
+      return aId === mId;
     });
   };
 
@@ -479,7 +492,7 @@ const Machines = () => {
     const cleanRoNum = parseInt(String(targetRoId).replace(/\D/g, ''), 10) || 1;
     const existingInRo = machines.filter(m => {
       const mRo = String(m.roId ?? m.ro_id ?? '');
-      return mRo === String(targetRoId) || mRo.replace(/\D/g, '') === String(cleanRoNum);
+      return mRo === String(targetRoId);
     });
 
     const existingUnits = existingInRo.map(m => {
@@ -493,20 +506,6 @@ const Machines = () => {
     const unitStr = nextUnit < 10 ? `0${nextUnit}` : `${nextUnit}`;
     return `SBP2T${cleanRoNum}${unitStr}`;
   };
-
-  const { user } = useAuth();
-  const isSuperAdmin = user?.role === 'Super Admin';
-  const isOmcAdmin = user?.role === 'OMC Admin' || String(user?.role || '').toLowerCase().includes('omc');
-  const isRoUser = !isOmcAdmin && !isSuperAdmin && (
-                   user?.role === 'RO Manager' || 
-                   user?.role === 'RO User' ||
-                   user?.role === 'RO' ||
-                   Boolean(user?.ro_id || user?.roId) ||
-                   String(user?.role || '').toLowerCase().includes('ro') || 
-                   String(user?.role || '').toLowerCase().includes('iocl') || 
-                   String(user?.name || '').toLowerCase().includes('iocl')
-  );
-  const userOmcId = user?.omcId || user?.omc_id;
 
   const [remoteDuplicateId, setRemoteDuplicateId] = useState(null);
   const [machinePrefix, setMachinePrefix] = useState('SBP2T');
@@ -526,9 +525,9 @@ const Machines = () => {
     });
   }, [formData.id, machines, modalType, selectedItem]);
 
-  // Global cross-tenant duplicate ID check for OMC Admin & RO Manager
+  // Global cross-tenant duplicate ID check via authenticated manual check
   useEffect(() => {
-    if (!formData.id) {
+    if (!modalType || !formData.id) {
       setRemoteDuplicateId(null);
       return;
     }
@@ -538,6 +537,15 @@ const Machines = () => {
       return;
     }
     const fullCandidate = String(formData.id).trim();
+    if (fullCandidate.length < 3) {
+      setRemoteDuplicateId(null);
+      return;
+    }
+
+    if (modalType === 'edit' && selectedItem?.name && fullCandidate.toLowerCase() === String(selectedItem.name).trim().toLowerCase()) {
+      setRemoteDuplicateId(null);
+      return;
+    }
 
     if (localDuplicate) {
       setRemoteDuplicateId(fullCandidate);
@@ -547,57 +555,32 @@ const Machines = () => {
     let isCurrent = true;
     const timer = setTimeout(async () => {
       try {
-        const res = await api.get(`/feedback/machine/${encodeURIComponent(fullCandidate)}`);
+        const res = await api.get(`/manuals/verify?machineId=${encodeURIComponent(fullCandidate)}`);
         if (!isCurrent) return;
-        const resData = res.data?.data;
-        const isFound = res.data?.message === 'Machine details retrieved' && resData?.ro_id !== undefined;
-        if (isFound) {
-          if (modalType === 'edit') {
-            const selfId = String(selectedItem?.db_id || selectedItem?.id);
-            if (selfId === String(resData.id)) {
-              setRemoteDuplicateId(null);
-              return;
-            }
-          }
-          setRemoteDuplicateId(fullCandidate);
-        } else {
-          setRemoteDuplicateId(null);
-        }
+        setRemoteDuplicateId(res.data?.data?.alreadyUsed ? fullCandidate : null);
       } catch (err) {
-        // Silently catch network glitches during typing
+        if (!isCurrent) return;
+        if (err?.response?.status === 409 && err?.response?.data?.data?.alreadyUsed) {
+          setRemoteDuplicateId(fullCandidate);
+        }
       }
-    }, 120);
+    }, 450);
 
     return () => {
       isCurrent = false;
       clearTimeout(timer);
     };
-  }, [formData.id, localDuplicate, modalType, selectedItem]);
+  }, [modalType, formData.id, localDuplicate, selectedItem]);
 
   const isDuplicateId = Boolean(
-    localDuplicate || 
+    localDuplicate ||
     (remoteDuplicateId && remoteDuplicateId.toLowerCase() === String(formData.id).trim().toLowerCase())
   );
 
   const assignedOmc = React.useMemo(() => {
     if (!isOmcAdmin) return null;
-    if (userOmcId) {
-      const match = omcList.find(o => String(o.id) === String(userOmcId) || String(o.db_id) === String(userOmcId));
-      if (match) return match;
-    }
-    const userContact = String(user?.mobile || user?.username || '').trim();
-    if (userContact) {
-      const match = omcList.find(o => 
-        String(o.contact || '').trim() === userContact ||
-        String(o.credentials?.username || '').trim() === userContact
-      );
-      if (match) return match;
-    }
-    const fallbackIocl = omcList.find(o => String(o.id) === '1' || String(o.name).toLowerCase() === 'iocl');
-    if (fallbackIocl) return fallbackIocl;
-    if (omcList.length > 0) return omcList[0];
-    return { id: 1, name: 'iocl' };
-  }, [isOmcAdmin, userOmcId, user, omcList]);
+    return resolveAssignedOmc(user, omcList, roList);
+  }, [isOmcAdmin, user, omcList, roList]);
 
   const targetOmcId = isOmcAdmin && assignedOmc ? assignedOmc.id : (isOmcAdmin ? userOmcId : null);
 
@@ -608,7 +591,7 @@ const Machines = () => {
     }
     const userContact = String(user?.mobile || user?.username || '').trim();
     if (userContact) {
-      const match = roList.find(r => 
+      const match = roList.find(r =>
         String(r.contact || '').trim() === userContact ||
         String(r.credentials?.username || '').trim() === userContact
       );
@@ -616,7 +599,7 @@ const Machines = () => {
     }
     if (user?.name) {
       const cleanName = String(user.name).replace(/\(.*?\)/g, '').trim().toLowerCase();
-      const match = roList.find(r => 
+      const match = roList.find(r =>
         String(r.name || '').trim().toLowerCase() === cleanName ||
         cleanName.includes(String(r.name || '').trim().toLowerCase())
       );
@@ -626,17 +609,19 @@ const Machines = () => {
       const omcRo = roList.find(r => String(r.omc_id || r.omcId) === String(targetOmcId));
       if (omcRo) return omcRo;
     }
-    return roList[0] || null;
-  }, [user, roList, targetOmcId]);
+    return !isRoUser ? (roList[0] || null) : null;
+  }, [user, roList, targetOmcId, isRoUser]);
 
   const filteredMachines = (() => {
     let baseList = machines;
-    
+
     // Role-based tenant restriction
     if (isRoUser) {
       const userRoId = String(user?.roId || user?.ro_id || specificRo?.id || '');
       if (userRoId) {
         baseList = baseList.filter(m => String(m.roId || m.ro_id || '') === userRoId);
+      } else {
+        baseList = [];
       }
     } else if (isOmcAdmin && (targetOmcId || assignedOmc?.id) && roList.length > 0) {
       const currentOmcId = String(targetOmcId || assignedOmc?.id);
@@ -648,6 +633,19 @@ const Machines = () => {
       baseList = baseList.filter(m => {
         const mRo = String(m.roId || m.ro_id || '');
         return validRoIdsForOmc.has(mRo);
+      });
+    }
+
+    if (statusFilter) {
+      const targetS = String(statusFilter).trim().toUpperCase();
+      baseList = baseList.filter(m => {
+        const parentRo = getRo(m.roId);
+        const isRoInactive = (m.ro_status && String(m.ro_status).toLowerCase() === 'inactive') || (parentRo && String(parentRo.status || '').toLowerCase() === 'inactive');
+        const mStatus = isRoInactive ? 'INACTIVE' : String(m.status || 'INACTIVE').trim().toUpperCase();
+        const isActive = !isRoInactive && ['ACTIVE', 'ONLINE', 'RUNNING', 'OPERATIONAL'].includes(mStatus);
+        if (targetS === 'ACTIVE') return isActive;
+        if (targetS === 'INACTIVE' || targetS === 'OFFLINE') return !isActive;
+        return mStatus === targetS;
       });
     }
 
@@ -723,45 +721,22 @@ const Machines = () => {
       const target = String(data.machineId).trim().toLowerCase();
       const rawS = String(data.status || '').trim().toLowerCase();
       const newStatus = (rawS === 'active' || rawS === 'running' || rawS === 'online' || rawS === 'operational') ? 'Active' : 'Inactive';
-      setMachines(prev => prev.map(m => {
-        const mId = String(m.id || '').trim().toLowerCase();
-        const mName = String(m.name || '').trim().toLowerCase();
-        if (mId === target || mName === target || mId.replace(/\D/g, '') === target.replace(/\D/g, '')) {
-          return { ...m, status: newStatus };
-        }
-        return m;
-      }));
-    };
-
-    const handleLiveTelemetry = (data) => {
-      if (!data || !data.machineId) return;
-      const target = String(data.machineId).trim().toLowerCase();
       setMachines(prev => {
-        const exists = prev.some(m => {
+        const list = Array.isArray(prev) ? prev : [];
+        const exists = list.some(m => {
           const mId = String(m.id || '').trim().toLowerCase();
           const mName = String(m.name || '').trim().toLowerCase();
           return mId === target || mName === target;
         });
         if (!exists) {
-          fetchData();
-          return prev;
+          triggerFetchMachines();
+          return list;
         }
-        return prev.map(m => {
+        return list.map(m => {
           const mId = String(m.id || '').trim().toLowerCase();
           const mName = String(m.name || '').trim().toLowerCase();
-          if (mId === target || mName === target || (/^\d+$/.test(target) && (mId.endsWith(target) || mName.endsWith(target)))) {
-            return {
-              ...m,
-              status: 'Active',
-              liveTemp: data.temperature || m.liveTemp,
-              liveWater: data.water || m.liveWater,
-              liveHumidity: data.humidity || m.liveHumidity,
-              liveOdour: data.odour || m.liveOdour,
-              liveNh3: data.nh3 !== undefined ? `${data.nh3} PPM` : m.liveNh3,
-              liveH2s: data.h2s !== undefined ? `${data.h2s} PPM` : m.liveH2s,
-              liveSmoke: data.smoke !== undefined ? `${data.smoke} PPM` : m.liveSmoke,
-              live_smoke: data.smoke !== undefined ? String(data.smoke) : m.live_smoke
-            };
+          if (mId === target || mName === target) {
+            return { ...m, status: newStatus };
           }
           return m;
         });
@@ -771,15 +746,25 @@ const Machines = () => {
     const handleFootfallUpdate = (data) => {
       if (!data || !data.machineId) return;
       const targetId = String(data.machineId).toLowerCase().trim();
-      setItems(prevItems => {
-        return prevItems.map(m => {
+      setMachines(prevItems => {
+        const list = Array.isArray(prevItems) ? prevItems : [];
+        const exists = list.some(m => {
           const mId = String(m.toiletId || m.name || m.id || '').toLowerCase().trim();
-          if (mId === targetId || (mId.replace(/\D/g, '') !== '' && mId.replace(/\D/g, '') === targetId.replace(/\D/g, ''))) {
+          return mId === targetId;
+        });
+        if (!exists) {
+          triggerFetchMachines();
+          return list;
+        }
+        return list.map(m => {
+          const mId = String(m.toiletId || m.name || m.id || '').toLowerCase().trim();
+          if (mId === targetId) {
             const currentVisits = Number(m.visits) || 0;
+            const roInactive = String(m.ro_status || '').toLowerCase() === 'inactive';
             return {
               ...m,
               visits: data.visits !== undefined ? data.visits : (currentVisits + 1),
-              status: 'ACTIVE'
+              status: roInactive ? 'Inactive' : 'Active'
             };
           }
           return m;
@@ -788,13 +773,13 @@ const Machines = () => {
     };
 
     socket.on('machine_status_update', handleStatusUpdate);
-    socket.on('live_data_update', handleLiveTelemetry);
+
     socket.on('footfall_update', handleFootfallUpdate);
     socket.on('person_in', handleFootfallUpdate);
 
     return () => {
       socket.off('machine_status_update', handleStatusUpdate);
-      socket.off('live_data_update', handleLiveTelemetry);
+
       socket.off('footfall_update', handleFootfallUpdate);
       socket.off('person_in', handleFootfallUpdate);
     };
@@ -832,23 +817,37 @@ const Machines = () => {
       const odourMediumVal = String(item.odourLimitMedium || '60');
       const itemOmcId = matchedRo ? String(matchedRo.omc_id || matchedRo.omcId || '') : '';
 
-      let rawTemp = String(item.liveTemp || item.live_temp || tempMediumVal).replace(/[^0-9.-]/g, '');
-      if (rawTemp === '26' && tempMediumVal !== '26') {
-        rawTemp = tempMediumVal;
-      }
+      let rawTemp = item.liveTemp ?? item.live_temp;
+      rawTemp = rawTemp != null && String(rawTemp).trim() !== '' && String(rawTemp).trim() !== '—'
+        ? String(rawTemp).replace(/[^0-9.-]/g, '')
+        : '';
 
-      let rawHumidity = item.liveHumidity || item.live_humidity 
-        ? String(item.liveHumidity || item.live_humidity).replace(/[^0-9.-]/g, '') 
-        : '50';
+      let rawHumidity = item.liveHumidity ?? item.live_humidity;
+      rawHumidity = rawHumidity != null && String(rawHumidity).trim() !== '' && String(rawHumidity).trim() !== '—'
+        ? String(rawHumidity).replace(/[^0-9.-]/g, '')
+        : '';
 
-      const rawWaterLower = String(item.liveWater || item.live_water || '').toLowerCase();
-      const rawWater = rawWaterLower.includes('empty') || rawWaterLower === '0' 
-        ? 'Empty' 
-        : (rawWaterLower.includes('low') || parseInt(item.liveWater) <= 25 ? 'Low' : 'Normal');
+      const rawWaterVal = item.liveWater ?? item.live_water;
+      const rawWaterLower = String(rawWaterVal ?? '').trim().toLowerCase();
+      const rawWaterNum = rawWaterLower === '' ? NaN : Number(rawWaterLower.replace('%', '').trim());
+      const rawWater = !rawWaterVal || rawWaterLower === '—'
+        ? ''
+        : (rawWaterLower.includes('empty') || rawWaterLower === '0'
+          ? 'Empty'
+          : (rawWaterLower === '1' || rawWaterLower.includes('normal')
+            ? 'Normal'
+            : (rawWaterLower.includes('low') || (!isNaN(rawWaterNum) && rawWaterNum <= 25) ? 'Low' : 'Normal')));
 
-      let rawOdour = item.liveOdour || item.live_odour 
-        ? String(item.liveOdour || item.live_odour).replace(/[^0-9.-]/g, '') 
-        : '30';
+      let rawOdour = item.liveOdour ?? item.live_odour;
+      rawOdour = rawOdour != null && String(rawOdour).trim() !== '' && String(rawOdour).trim() !== '—'
+        ? String(rawOdour).replace(/[^0-9.-]/g, '')
+        : '';
+
+      const parseOptSensor = (v1, v2) => {
+        const v = v1 ?? v2;
+        if (v === undefined || v === null || String(v).trim() === '' || String(v).trim() === '—') return '';
+        return String(v).replace(/[^0-9.-]/g, '');
+      };
 
       setFormData({
         id: item.id,
@@ -860,13 +859,13 @@ const Machines = () => {
         installDate: toLocalYMD(item.installDate || item.install_date || item.created_at || ''),
         wifiName: item.wifiName || item.wifi_name || '',
         wifiPassword: item.wifiPassword || item.wifi_password || '',
-        liveTemp: rawTemp || '28',
-        liveHumidity: rawHumidity || '50',
+        liveTemp: rawTemp,
+        liveHumidity: rawHumidity,
         liveWater: rawWater,
-        liveOdour: rawOdour || '40',
-        liveNh3: item.liveNh3 ? String(item.liveNh3).replace(/[^0-9.-]/g, '') : (item.live_nh3 || '0'),
-        liveH2s: item.liveH2s ? String(item.liveH2s).replace(/[^0-9.-]/g, '') : (item.live_h2s || '0'),
-        liveSmoke: item.liveSmoke ? String(item.liveSmoke).replace(/[^0-9.-]/g, '') : (item.live_smoke || '0'),
+        liveOdour: rawOdour,
+        liveNh3: parseOptSensor(item.liveNh3, item.live_nh3),
+        liveH2s: parseOptSensor(item.liveH2s, item.live_h2s),
+        liveSmoke: parseOptSensor(item.liveSmoke, item.live_smoke),
         tempLimitLow: String(item.tempLimitLow || item.temp_limit_low || '20'),
         tempLimitMedium: tempMediumVal,
         tempLimitDanger: String(item.tempLimitDanger || item.temp_limit_danger || '41'),
@@ -908,32 +907,32 @@ const Machines = () => {
       }
 
       setFormData({
-        id: '', 
-        status: 'Inactive', 
-        roId: defaultRoId, 
-        omcId: defaultOmcId, 
+        id: '',
+        status: 'Inactive',
+        roId: defaultRoId,
+        omcId: defaultOmcId,
         toiletId: '',
         toiletType: 'Dispenser',
-        installDate: new Date().toISOString().split('T')[0],
+        installDate: toLocalYMD(new Date()),
         wifiName: '',
         wifiPassword: '',
-        liveTemp: '28',
-        liveHumidity: '50',
-        liveWater: 'Normal',
-        liveOdour: '40',
-        liveNh3: '22',
-        liveH2s: '14',
-        liveSmoke: '0',
-        tempLimitLow: '20', 
-        tempLimitMedium: '30', 
-        tempLimitDanger: '41', 
-        humidityLimitLow: '35', 
-        humidityLimitMedium: '70', 
-        humidityLimitDanger: '76', 
-        waterLevelTrigger: 'Low', 
-        waterLimitLow: 'Low', 
-        odourLimitLow: '40', 
-        odourLimitMedium: '60', 
+        liveTemp: '',
+        liveHumidity: '',
+        liveWater: '',
+        liveOdour: '',
+        liveNh3: '',
+        liveH2s: '',
+        liveSmoke: '',
+        tempLimitLow: '20',
+        tempLimitMedium: '30',
+        tempLimitDanger: '41',
+        humidityLimitLow: '35',
+        humidityLimitMedium: '70',
+        humidityLimitDanger: '76',
+        waterLevelTrigger: 'Low',
+        waterLimitLow: 'Low',
+        odourLimitLow: '40',
+        odourLimitMedium: '60',
         odourLimitDanger: '71',
         nh3LimitLow: '25',
         nh3LimitDanger: '50',
@@ -950,8 +949,9 @@ const Machines = () => {
       setFormData(prev => ({ ...prev, roId: specificRo.id }));
     } else if (isOmcAdmin && !formData.roId && targetOmcId) {
       const omcRos = roList.filter(ro => String(ro.omc_id || ro.omcId) === String(targetOmcId));
-      if (omcRos.length > 0) {
-        setFormData(prev => ({ ...prev, roId: omcRos[0].id }));
+      const firstActive = omcRos.find(ro => String(ro.status || '').toLowerCase() !== 'inactive');
+      if (firstActive || omcRos.length > 0) {
+        setFormData(prev => ({ ...prev, roId: (firstActive || omcRos[0]).id }));
       }
     }
   }, [isRoUser, isOmcAdmin, specificRo, targetOmcId, roList, formData.roId]);
@@ -964,7 +964,7 @@ const Machines = () => {
     setShowViewWifiPassword(false);
     setRemoteDuplicateId(null);
     setMachinePrefix('SBP2T');
-    setFormData({ id: '', status: 'ACTIVE', roId: '', toiletId: '', toiletType: '', installDate: '', wifiName: '', wifiPassword: '', liveTemp: '28', liveHumidity: '50', liveWater: 'Normal', liveOdour: '40', liveNh3: '22', liveH2s: '14', liveSmoke: '0', tempLimitLow: '20', tempLimitMedium: '30', tempLimitDanger: '41', humidityLimitLow: '35', humidityLimitMedium: '70', humidityLimitDanger: '76', waterLevelTrigger: 'Low', waterLimitLow: 'Low', odourLimitLow: '40', odourLimitMedium: '60', odourLimitDanger: '71', nh3LimitLow: '25', nh3LimitDanger: '50', h2sLimitLow: '10', h2sLimitDanger: '20', smokeLimitLow: '100', smokeLimitDanger: '300' });
+    setFormData({ id: '', status: 'ACTIVE', roId: '', toiletId: '', toiletType: '', installDate: '', wifiName: '', wifiPassword: '', liveTemp: '', liveHumidity: '', liveWater: '', liveOdour: '', liveNh3: '', liveH2s: '', liveSmoke: '', tempLimitLow: '20', tempLimitMedium: '30', tempLimitDanger: '41', humidityLimitLow: '35', humidityLimitMedium: '70', humidityLimitDanger: '76', waterLevelTrigger: 'Low', waterLimitLow: 'Low', odourLimitLow: '40', odourLimitMedium: '60', odourLimitDanger: '71', nh3LimitLow: '25', nh3LimitDanger: '50', h2sLimitLow: '10', h2sLimitDanger: '20', smokeLimitLow: '100', smokeLimitDanger: '300' });
   };
 
   const handleSave = async () => {
@@ -984,14 +984,11 @@ const Machines = () => {
       }
     }
 
-    let cleanId = String(formData.id || '').trim();
-    if (!cleanId) {
+    const candidateId = String(formData.id || '').trim();
+    if (!candidateId) {
       alert('Please enter Machine ID');
       return;
     }
-    formData.id = cleanId;
-
-    const candidateId = formData.id.trim();
     const isDuplicate = machines.some(m => {
       if (modalType === 'edit') {
         const isSelf = String(m.db_id || m.id) === String(selectedItem?.db_id || selectedItem?.id);
@@ -1006,18 +1003,21 @@ const Machines = () => {
       return;
     }
 
-    // Verify against global database in real-time before saving
-    try {
-      const checkRes = await api.get(`/feedback/machine/${encodeURIComponent(candidateId)}`);
-      const cData = checkRes.data?.data;
-      const isGlobalDup = checkRes.data?.message === 'Machine details retrieved' && cData?.ro_id !== undefined;
-      if (isGlobalDup) {
-        if (modalType !== 'edit' || (String(cData.id) !== String(selectedItem?.db_id || selectedItem?.id))) {
+    // Verify against global database before saving (bypass public QR rate limiter)
+    if (modalType !== 'edit' || !selectedItem?.name || candidateId.toLowerCase() !== String(selectedItem.name).trim().toLowerCase()) {
+      try {
+        const checkRes = await api.get(`/manuals/verify?machineId=${encodeURIComponent(candidateId)}`);
+        if (checkRes.data?.data?.alreadyUsed) {
+          alert(`Machine ID "${candidateId}" already exists! Duplicate Machine IDs are not allowed. Please enter a unique ID.`);
+          return;
+        }
+      } catch (e) {
+        if (e?.response?.status === 409 && e?.response?.data?.data?.alreadyUsed) {
           alert(`Machine ID "${candidateId}" already exists! Duplicate Machine IDs are not allowed. Please enter a unique ID.`);
           return;
         }
       }
-    } catch (e) {}
+    }
 
     if (isSuperAdmin && !formData.omcId) {
       alert('Please select an OMC (Petrol Company)');
@@ -1079,40 +1079,13 @@ const Machines = () => {
 
     try {
       const matchedRoObj = getRo(activeRoId);
-      const roIdNum = matchedRoObj ? (matchedRoObj.id ?? matchedRoObj.db_id) : (parseInt(String(activeRoId).replace(/\D/g, ''), 10) || activeRoId || 1);
+      const roIdNum = matchedRoObj ? (matchedRoObj.id ?? matchedRoObj.db_id) : Number(activeRoId);
       const isParentRoInactive = matchedRoObj && String(matchedRoObj.status || '').toLowerCase() === 'inactive';
       const autoStatus = modalType === 'add' ? 'Inactive' : (isParentRoInactive ? 'Inactive' : (selectedItem?.status || 'Inactive'));
       const installDateVal = toLocalYMD(formData.installDate) || toLocalYMD(new Date());
       const machineName = formData.id.trim();
 
-      const rawTempNum = formData.liveTemp 
-        ? String(formData.liveTemp).replace(/[^0-9.-]/g, '') 
-        : (formData.tempLimitMedium ? String(formData.tempLimitMedium).replace(/[^0-9.-]/g, '') : '28');
-
-      const rawHumNum = formData.liveHumidity 
-        ? String(formData.liveHumidity).replace(/[^0-9.-]/g, '') 
-        : (formData.humidityLimitMedium ? String(formData.humidityLimitMedium).replace(/[^0-9.-]/g, '') : '50');
-
-      const rawWaterLower = String(formData.liveWater || '').trim().toLowerCase();
-      const rawWaterState = (rawWaterLower === 'low' || rawWaterLower.includes('low')) ? 'Low' : 'Normal';
       const rawWaterTrigger = formData.waterLevelTrigger === 'Disabled' ? 'Disabled' : 'Low';
-
-      const rawOdourNum = formData.liveOdour 
-        ? String(formData.liveOdour).replace(/[^0-9.-]/g, '') 
-        : (formData.odourLimitMedium ? String(formData.odourLimitMedium).replace(/[^0-9.-]/g, '') : '30');
-
-      const rawNh3Num = formData.liveNh3 
-        ? String(formData.liveNh3).replace(/[^0-9.-]/g, '') 
-        : (rawOdourNum ? String(Math.round(parseFloat(rawOdourNum) * 0.55)) : '22');
-
-      const rawH2sNum = formData.liveH2s 
-        ? String(formData.liveH2s).replace(/[^0-9.-]/g, '') 
-        : (rawOdourNum ? String(Math.round(parseFloat(rawOdourNum) * 0.35)) : '14');
-
-      const rawSmokeNum = formData.liveSmoke
-        ? String(formData.liveSmoke).replace(/[^0-9.-]/g, '')
-        : '0';
-
       const payload = {
         name: machineName,
         ro_id: roIdNum,
@@ -1122,20 +1095,6 @@ const Machines = () => {
         install_date: installDateVal,
         installDate: installDateVal,
         created_at: installDateVal,
-        live_temp: rawTempNum,
-        liveTemp: `${rawTempNum}°C`,
-        live_humidity: rawHumNum,
-        liveHumidity: `${rawHumNum}%`,
-        live_water: rawWaterState,
-        liveWater: rawWaterState,
-        live_odour: rawOdourNum,
-        liveOdour: `${rawOdourNum} PPM`,
-        live_nh3: rawNh3Num,
-        liveNh3: `${rawNh3Num} PPM`,
-        live_h2s: rawH2sNum,
-        liveH2s: `${rawH2sNum} PPM`,
-        live_smoke: rawSmokeNum,
-        liveSmoke: `${rawSmokeNum} PPM`,
         tempLimitLow: formData.tempLimitLow || '20',
         tempLimitMedium: formData.tempLimitMedium || '30',
         tempLimitDanger: formData.tempLimitDanger || '41',
@@ -1158,96 +1117,17 @@ const Machines = () => {
       };
 
       if (modalType === 'add') {
-        const res = await api.post('/machines', payload);
-        const createdMachine = res.data?.data || payload;
-        
-        // Optimistically add to machines immediately
-        setMachines(prev => [
-          {
-            ...payload,
-            db_id: createdMachine.db_id || createdMachine.id || Date.now(),
-            id: machineName,
-            name: machineName,
-            roId: roIdNum,
-            ro_id: roIdNum,
-            liveTemp: `${rawTempNum}°C`,
-            liveWater: rawWaterState,
-            liveHumidity: `${rawHumNum}%`,
-            liveOdour: `${rawOdourNum} PPM`,
-            liveNh3: `${rawNh3Num} PPM`,
-            liveH2s: `${rawH2sNum} PPM`,
-            liveSmoke: `${rawSmokeNum} PPM`,
-            installDate: installDateVal
-          },
-          ...prev
-        ]);
-        closeModal();
-        await fetchMachines(); // Refresh data
-        setSearchTerm('');
+        await api.post('/machines', payload);
+        toast.success(`Machine "${candidateId}" registered successfully!`);
       } else if (modalType === 'edit') {
         const dbId = selectedItem?.db_id || selectedItem?.id || formData.id;
-        if (!dbId) return alert("Cannot update machine without ID");
-
-        const targetId = String(dbId).toLowerCase().trim();
-        const targetName = String(machineName || selectedItem?.name || selectedItem?.id || '').toLowerCase().trim();
-        const targetDigits = (targetName.replace(/\D/g, '') || targetId.replace(/\D/g, '')).trim();
-
-        const updatedMachineObj = {
-          ...selectedItem,
-          ...payload,
-          id: machineName,
-          name: machineName,
-          roId: roIdNum,
-          ro_id: roIdNum,
-          liveTemp: `${rawTempNum}°C`,
-          liveWater: rawWaterState,
-          liveHumidity: `${rawHumNum}%`,
-          liveOdour: `${rawOdourNum} PPM`,
-          liveNh3: `${rawNh3Num} PPM`,
-          liveH2s: `${rawH2sNum} PPM`,
-          liveSmoke: `${rawSmokeNum} PPM`,
-          live_temp: rawTempNum,
-          live_water: rawWaterState,
-          live_humidity: rawHumNum,
-          live_odour: rawOdourNum,
-          live_nh3: rawNh3Num,
-          live_h2s: rawH2sNum,
-          live_smoke: rawSmokeNum,
-          waterLevelTrigger: rawWaterTrigger,
-          waterLimitLow: rawWaterTrigger,
-          installDate: installDateVal
-        };
-
-        // 1. Optimistically update local React state
-        setMachines(prev => prev.map(m => {
-          const mId = String(m.id || '').toLowerCase().trim();
-          const mDbId = String(m.db_id || '').toLowerCase().trim();
-          const mName = String(m.name || '').toLowerCase().trim();
-
-          if (mId === targetId || mDbId === targetId || mName === targetId ||
-              mId === targetName || mDbId === targetName || mName === targetName ||
-              (targetDigits && targetDigits.length >= 2 && (mName.replace(/\D/g, '') === targetDigits || mId.replace(/\D/g, '') === targetDigits))) {
-            return {
-              ...m,
-              ...updatedMachineObj
-            };
-          }
-          return m;
-        }));
-
-        // 2. Call backend API to persist
-        try {
-          await api.put(`/machines/${encodeURIComponent(dbId)}`, payload);
-          toast.success("Machine updated successfully!");
-        } catch (apiErr) {
-          console.error("API PUT machine error:", apiErr);
-          toast.error("Failed to update machine on server");
-        }
-
-        closeModal();
-        await fetchMachines(); // Refresh data
-        setSearchTerm('');
+        if (!dbId) return alert('Cannot update machine without ID');
+        await api.put('/machines/' + encodeURIComponent(dbId), payload);
+        toast.success('Machine updated successfully!');
       }
+      closeModal();
+      await fetchMachines();
+      setSearchTerm('');
     } catch (err) {
       console.error("Error saving machine:", err);
       const errMsg = err.response?.data?.message || err.message || "Failed to save machine";
@@ -1276,23 +1156,29 @@ const Machines = () => {
       const tId = String(targetId || '').toLowerCase().trim();
       const tName = String(targetName || '').toLowerCase().trim();
       const tDbId = String(targetDbId || '').toLowerCase().trim();
-      const digits = (tName.replace(/\D/g, '') || tId.replace(/\D/g, '')).trim();
 
-      // 1. Optimistically remove from state immediately
+      // 1. Delete via backend API first so errors are never masked as success
+      await api.delete(`/machines/${encodeURIComponent(targetId)}`, {
+        data: {
+          id: targetId,
+          name: targetName,
+          db_id: targetDbId
+        }
+      });
+
+      // 2. Remove exact matching machine from UI state
       setMachines(prev => prev.filter(m => {
         const mId = String(m.id || '').toLowerCase().trim();
         const mDbId = String(m.db_id || '').toLowerCase().trim();
         const mName = String(m.name || '').toLowerCase().trim();
-        const mDigits = (mName.replace(/\D/g, '') || mId.replace(/\D/g, '')).trim();
 
-        if (mId === tId || mId === tName || mId === tDbId) return false;
-        if (mDbId === tId || mDbId === tName || mDbId === tDbId) return false;
-        if (mName === tId || mName === tName || mName === tDbId) return false;
-        if (digits && digits.length >= 2 && mDigits === digits) return false;
+        if (mId === tId || mId === tName || (tDbId && mId === tDbId)) return false;
+        if (mDbId && (mDbId === tId || mDbId === tName || mDbId === tDbId)) return false;
+        if (mName === tId || mName === tName || (tDbId && mName === tDbId)) return false;
         return true;
       }));
 
-      // 2. Directly update localStorage 'machines_data' so delete persists immediately
+      // 3. Clean legacy cached localStorage entries if present
       try {
         const raw = localStorage.getItem('machines_data');
         if (raw) {
@@ -1301,25 +1187,19 @@ const Machines = () => {
             const mId = String(m.id || '').toLowerCase().trim();
             const mDbId = String(m.db_id || '').toLowerCase().trim();
             const mName = String(m.name || '').toLowerCase().trim();
-            const mDigits = (mName.replace(/\D/g, '') || mId.replace(/\D/g, '')).trim();
-
-            if (mId === tId || mId === tName || mId === tDbId) return false;
-            if (mDbId === tId || mDbId === tName || mDbId === tDbId) return false;
-            if (mName === tId || mName === tName || mName === tDbId) return false;
-            if (digits && digits.length >= 2 && mDigits === digits) return false;
+            if (mId === tId || mId === tName || (tDbId && mId === tDbId)) return false;
+            if (mDbId && (mDbId === tId || mDbId === tName || mDbId === tDbId)) return false;
+            if (mName === tId || mName === tName || (tDbId && mName === tDbId)) return false;
             return true;
           });
           localStorage.setItem('machines_data', JSON.stringify(updatedList));
 
-          // Also clean up alerts from localStorage
           const rawAlerts = localStorage.getItem('alerts_data');
           if (rawAlerts) {
             const aList = JSON.parse(rawAlerts);
             const updatedAlerts = aList.filter(a => {
               const aMid = String(a.machine_id || a.machineName || '').toLowerCase().trim();
-              if (aMid === tId || aMid === tName || aMid === tDbId) return false;
-              if (digits && digits.length >= 2 && aMid.includes(digits)) return false;
-              return true;
+              return !(aMid === tId || aMid === tName || (tDbId && aMid === tDbId));
             });
             localStorage.setItem('alerts_data', JSON.stringify(updatedAlerts));
           }
@@ -1328,33 +1208,17 @@ const Machines = () => {
         console.warn("Direct localStorage remove error:", err);
       }
 
-      // 3. Send API delete request with data payload and URL param
-      try {
-        await api.delete(`/machines/${encodeURIComponent(targetId)}`, {
-          data: {
-            id: targetId,
-            name: targetName,
-            db_id: targetDbId
-          }
-        });
-      } catch (apiErr) {
-        console.warn("Backend API delete warning, handled locally:", apiErr);
-      }
-
-      // 4. Trigger storage events and fetch data to ensure full sync
+      // 4. Trigger storage events and refresh data to ensure full sync
       window.dispatchEvent(new Event('storage'));
       window.dispatchEvent(new CustomEvent('app_data_updated', { detail: { resource: 'machines', method: 'delete' } }));
-      await fetchMachines(); // Refresh data
+      await fetchMachines();
+      setCurrentPage(1);
       toast.success(`Machine "${targetName}" deleted successfully!`);
       if (modalType === 'delete') closeModal();
     } catch (err) {
       console.error("Error deleting machine:", err);
-      toast.error('Failed to delete machine.');
+      toast.error(err?.response?.data?.message || 'Failed to delete machine.');
     }
-  };
-
-  const toggleStatus = () => {
-    setFormData({ ...formData, status: formData.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE' });
   };
 
   useEffect(() => {
@@ -1376,7 +1240,7 @@ const Machines = () => {
   }, [machines, isRoUser]);
 
   // Helper to format Date & Time consistently
-  const formatDateDisplay = (dateVal, timeVal = '10:30 AM') => {
+  const formatDateDisplay = (dateVal, timeVal = '') => {
     try {
       let y, m, d, time = timeVal;
       let dateStr = dateVal;
@@ -1408,18 +1272,18 @@ const Machines = () => {
         const dayName = dayNames[dateObj.getDay()] || '';
         const dayFormatted = String(d).padStart(2, '0');
         const formattedDate = `${dayFormatted} ${monthNames[m]} ${y}`;
-        const cleanTime = (time && time !== '--' && !time.includes('/')) ? time : '10:30 AM';
+        const cleanTime = (time && time !== '--' && !time.includes('/')) ? time : '';
 
         return {
           formatted: formattedDate,
-          sub: `${cleanTime} • ${dayName}`
+          sub: cleanTime ? `${cleanTime} • ${dayName}` : dayName
         };
       }
-    } catch (e) {}
+    } catch (e) { }
 
-    return { 
-      formatted: dateVal || 'N/A', 
-      sub: timeVal ? `${timeVal}` : '10:30 AM' 
+    return {
+      formatted: dateVal || 'N/A',
+      sub: timeVal && timeVal !== '--' ? `${timeVal}` : ''
     };
   };
 
@@ -1437,7 +1301,13 @@ const Machines = () => {
       return;
     }
 
-    const columns = ['MACHINE ID', 'OMC', 'ASSIGNED RO', 'STATUS', 'RATING'];
+    const columns = [
+      'MACHINE ID',
+      ...(!isRoUser && !isOmcAdmin ? ['OMC'] : []),
+      ...(!isRoUser ? ['ASSIGNED RO'] : []),
+      'STATUS',
+      'RATING'
+    ];
     const rows = filteredMachines.map(m => {
       const parentRo = getRo(m.roId);
       const isRoInactive = (m.ro_status && String(m.ro_status).toLowerCase() === 'inactive') || (parentRo && String(parentRo.status || '').toLowerCase() === 'inactive');
@@ -1446,8 +1316,8 @@ const Machines = () => {
       const rating = getMachineRating(m);
       return [
         m.id || m.name || 'Machine',
-        getClientNameByRo(m.roId) || 'IOCL',
-        getRoName(m.roId) || 'Unassigned',
+        ...(!isRoUser && !isOmcAdmin ? [getClientNameByRo(m.roId) || 'OMC'] : []),
+        ...(!isRoUser ? [getRoName(m.roId) || 'Unassigned'] : []),
         isActive ? 'Active' : 'Inactive',
         `${Number(rating || 5.0).toFixed(1)} / 5.0`
       ];
@@ -1458,8 +1328,8 @@ const Machines = () => {
       columns,
       rows,
       {
-        clientName: (isOmcAdmin || isRoUser) && assignedOmc ? (assignedOmc.name?.toUpperCase() || 'IOCL') : undefined,
-        generatedBy: user?.name ? `${user.name} (${user.role})` : (isOmcAdmin ? 'OMC Admin' : 'SuperAdmin (9284188705)')
+        clientName: (isOmcAdmin || isRoUser) && assignedOmc ? (assignedOmc.name?.toUpperCase() || 'OMC') : undefined,
+        generatedBy: getGeneratedByLabel(user)
       }
     );
   };
@@ -1507,7 +1377,7 @@ const Machines = () => {
       `}</style>
 
       {/* Corporate Print Header with Logos */}
-      <PrintHeader 
+      <PrintHeader
         title="IOT MACHINES INVENTORY & STATUS REPORT"
       />
 
@@ -1522,288 +1392,292 @@ const Machines = () => {
             </h1>
             <p style={{ color: 'var(--text-secondary)', margin: 0 }}>Manage IoT sensors, monitor live telemetry, and configure alert thresholds.</p>
           </div>
-        <div className="page-header-actions" style={{ display: 'flex', gap: '0.75rem' }}>
-          <button 
-            onClick={handleExportPDF}
-            title="Export High-Definition PDF Report with Logos"
-            style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.5rem 1rem', background: 'var(--surface-bg)', color: '#ef4444', border: '1px solid #ef4444', borderRadius: '6px', cursor: 'pointer', fontWeight: '500' }}
-          >
-            <Download size={16} color="#ef4444" /> PDF
-          </button>
-        </div>
-      </div>
-
-      {/* Tabs & Add Button */}
-      <div className="tabs-with-action" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-color)', marginBottom: '1.5rem', paddingBottom: '0.5rem', flexWrap: 'wrap', gap: '0.75rem' }}>
-        <div style={{ display: 'flex', gap: '2rem' }}>
-          <div 
-            onClick={() => setActiveTab('Machines')}
-            style={{ 
-              display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', 
-              color: activeTab === 'Machines' ? '#8b5cf6' : 'var(--text-secondary)',
-              fontWeight: activeTab === 'Machines' ? '600' : '500',
-              borderBottom: activeTab === 'Machines' ? '2px solid #8b5cf6' : 'none',
-              paddingBottom: '0.5rem',
-              marginBottom: '-0.6rem'
-            }}
-          >
-            <Cpu size={18} />
-            Machine List
+          <div className="page-header-actions" style={{ display: 'flex', gap: '0.75rem' }}>
+            <button
+              onClick={handleExportPDF}
+              title="Export High-Definition PDF Report with Logos"
+              style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.5rem 1rem', background: 'var(--surface-bg)', color: '#ef4444', border: '1px solid #ef4444', borderRadius: '6px', cursor: 'pointer', fontWeight: '500' }}
+            >
+              <Download size={16} color="#ef4444" /> PDF
+            </button>
           </div>
         </div>
-        {!isRoUser && (
-          <button onClick={() => openModal('add')} style={{ 
-            display: 'flex', alignItems: 'center', gap: '0.5rem', 
-            backgroundColor: '#8b5cf6', color: 'white', border: 'none', 
-            padding: '0.6rem 1.25rem', borderRadius: '0.5rem', cursor: 'pointer', fontWeight: '500' 
-          }} className="hover-lift">
-            <Plus size={18} />
-            Register Machine
-          </button>
-        )}
-      </div>
 
-      {/* Search & Filter Bar */}
-      <div className="filter-bar-responsive" style={{ display: 'flex', gap: '1rem', marginBottom: '1.5rem', flexWrap: 'wrap' }}>
-        <div style={{ position: 'relative', flex: '1 1 240px', minWidth: 0 }}>
-          <Search style={{ position: 'absolute', left: '1rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-secondary)' }} size={20} />
-          <input 
-            type="text" 
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Search machines by ID, RO, or OMC..." 
-            autoComplete="off"
-            style={{ 
-              width: '100%', padding: '0.85rem 2.5rem 0.85rem 3rem', 
-              borderRadius: '0.5rem', border: '1px solid var(--border-color)', 
-              backgroundColor: 'var(--surface-bg)', color: 'var(--text-primary)', outline: 'none'
-            }} 
-          />
-          {searchTerm && (
-            <button
-              onClick={() => setSearchTerm('')}
+        {/* Tabs & Add Button */}
+        <div className="tabs-with-action" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-color)', marginBottom: '1.5rem', paddingBottom: '0.5rem', flexWrap: 'wrap', gap: '0.75rem' }}>
+          <div style={{ display: 'flex', gap: '2rem' }}>
+            <div
+              onClick={() => setActiveTab('Machines')}
               style={{
-                position: 'absolute', right: '0.75rem', top: '50%', transform: 'translateY(-50%)',
-                background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--text-secondary)',
-                display: 'flex', alignItems: 'center', justifyContent: 'center'
+                display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer',
+                color: activeTab === 'Machines' ? '#8b5cf6' : 'var(--text-secondary)',
+                fontWeight: activeTab === 'Machines' ? '600' : '500',
+                borderBottom: activeTab === 'Machines' ? '2px solid #8b5cf6' : 'none',
+                paddingBottom: '0.5rem',
+                marginBottom: '-0.6rem'
               }}
-              title="Clear search"
             >
-              <X size={16} />
+              <Cpu size={18} />
+              Machine List
+            </div>
+          </div>
+          {!isRoUser && (
+            <button onClick={() => openModal('add')} style={{
+              display: 'flex', alignItems: 'center', gap: '0.5rem',
+              backgroundColor: '#8b5cf6', color: 'white', border: 'none',
+              padding: '0.6rem 1.25rem', borderRadius: '0.5rem', cursor: 'pointer', fontWeight: '500'
+            }} className="hover-lift">
+              <Plus size={18} />
+              Register Machine
             </button>
           )}
         </div>
-      </div>
 
-      {/* Table */}
-      <div style={{ background: 'var(--surface-bg)', borderRadius: '12px', border: '1px solid var(--border-color)', overflow: 'hidden' }}>
-        <div className="table-scroll-wrap">
-        <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
-          {/* Header for normal screen */}
-          <thead className="screen-table-head">
-            <tr style={{ borderBottom: '1px solid var(--border-color)', fontSize: '0.75rem', color: 'var(--text-secondary)', textTransform: 'uppercase', backgroundColor: 'rgba(0,0,0,0.02)' }}>
-              <th style={{ padding: '1.25rem 1.5rem', fontWeight: '700' }}>MACHINE ID</th>
-              <th style={{ padding: '1.25rem 1.5rem', fontWeight: '700' }}>OMC</th>
-              <th style={{ padding: '1.25rem 1.5rem', fontWeight: '700' }}>ASSIGNED RO</th>
-              <th style={{ padding: '1.25rem 1.5rem', fontWeight: '700', textAlign: 'center' }}>STATUS</th>
-              <th style={{ padding: '1.25rem 1.5rem', fontWeight: '700', textAlign: 'center' }}>RATING</th>
-              <th style={{ padding: '1.25rem 1.5rem', fontWeight: '700', textAlign: 'center' }}>ACTIONS</th>
-            </tr>
-          </thead>
-
-          {/* Header for @media print */}
-          <thead className="print-only-head">
-            <tr style={{ borderBottom: '2px solid #047857', fontSize: '9pt', color: '#ffffff', textTransform: 'uppercase', backgroundColor: '#059669' }}>
-              <th style={{ padding: '8px 10px', fontWeight: '700' }}>MACHINE ID</th>
-              <th style={{ padding: '8px 10px', fontWeight: '700' }}>OMC</th>
-              <th style={{ padding: '8px 10px', fontWeight: '700' }}>ASSIGNED RO</th>
-              <th style={{ padding: '8px 10px', fontWeight: '700', textAlign: 'center' }}>STATUS</th>
-              <th style={{ padding: '8px 10px', fontWeight: '700', textAlign: 'center' }}>RATING</th>
-            </tr>
-          </thead>
-
-          <tbody className="screen-table-body">
-            {currentMachines.length > 0 ? currentMachines.map((machine, index) => {
-              const parentRo = getRo(machine.roId);
-              const isRoInactive = (machine.ro_status && String(machine.ro_status).toLowerCase() === 'inactive') || (parentRo && String(parentRo.status || '').toLowerCase() === 'inactive');
-              const s = isRoInactive ? 'INACTIVE' : String(machine.status || '').trim().toUpperCase();
-              const isActive = !isRoInactive && (s === 'ACTIVE' || s === 'ONLINE' || s === 'RUNNING' || s === 'OPERATIONAL');
-              const rating = getMachineRating(machine);
-              const isHigh = rating >= 4.5;
-              return (
-                <tr key={machine.id} style={{ borderBottom: '1px solid var(--border-color)' }}>
-                  <td style={{ padding: '1.25rem 1.5rem', fontWeight: '600', color: 'var(--text-primary)' }}>{machine.id}</td>
-                  <td style={{ padding: '1.25rem 1.5rem', color: 'var(--text-secondary)' }}>
-                    {getClientNameByRo(machine.roId)}
-                  </td>
-                  <td style={{ padding: '1.25rem 1.5rem' }}>
-                    <span style={{ backgroundColor: 'rgba(139, 92, 246, 0.1)', color: '#8b5cf6', padding: '0.3rem 0.8rem', borderRadius: '4px', fontSize: '0.8rem', fontWeight: '600' }}>
-                      {getRoName(machine.roId) || 'Unassigned'}
-                    </span>
-                  </td>
-                  <td style={{ padding: '1.25rem 1.5rem', textAlign: 'center' }}>
-                    {isActive ? (
-                      <span style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '6px',
-                        padding: '0.35rem 0.85rem',
-                        borderRadius: '9999px',
-                        fontSize: '0.8rem',
-                        fontWeight: '600',
-                        backgroundColor: 'rgba(16, 185, 129, 0.12)',
-                        color: '#10b981',
-                        border: '1px solid rgba(16, 185, 129, 0.3)'
-                      }}>
-                        <span style={{ width: '7px', height: '7px', borderRadius: '50%', backgroundColor: '#10b981', display: 'inline-block', boxShadow: '0 0 6px rgba(16, 185, 129, 0.6)' }}></span>
-                        Active
-                      </span>
-                    ) : (
-                      <span style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '6px',
-                        padding: '0.35rem 0.85rem',
-                        borderRadius: '9999px',
-                        fontSize: '0.8rem',
-                        fontWeight: '600',
-                        backgroundColor: 'rgba(239, 68, 68, 0.12)',
-                        color: '#ef4444',
-                        border: '1px solid rgba(239, 68, 68, 0.3)'
-                      }}>
-                        <span style={{ width: '7px', height: '7px', borderRadius: '50%', backgroundColor: '#ef4444', display: 'inline-block' }}></span>
-                        Inactive
-                      </span>
-                    )}
-                  </td>
-                  <td style={{ padding: '1.25rem 1.5rem', textAlign: 'center' }}>
-                    <div style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '5px',
-                      padding: '0.35rem 0.75rem',
-                      borderRadius: '8px',
-                      background: isHigh ? 'rgba(245, 158, 11, 0.12)' : 'rgba(16, 185, 129, 0.12)',
-                      border: isHigh ? '1px solid rgba(245, 158, 11, 0.3)' : '1px solid rgba(16, 185, 129, 0.3)'
-                    }}>
-                      <Star size={14} fill="#f59e0b" color="#f59e0b" />
-                      <span style={{
-                        fontWeight: '800',
-                        fontSize: '0.85rem',
-                        color: isHigh ? '#d97706' : '#10b981'
-                      }}>
-                        {rating.toFixed(1)}
-                      </span>
-                    </div>
-                  </td>
-                  <td style={{ padding: '1.25rem 1.5rem' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.75rem' }}>
-                      {isSuperAdmin && (
-                        <button
-                          onClick={() => handleDownloadMachineManual(machine)}
-                          title="Download Machine Manual (1-Page QR PDF)"
-                          style={{ background: 'rgba(37, 99, 235, 0.08)', border: '1px solid rgba(37, 99, 235, 0.3)', borderRadius: '4px', padding: '0.35rem', cursor: 'pointer', color: '#2563eb', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.2s' }}
-                        >
-                          <FileDown size={16} />
-                        </button>
-                      )}
-                      <button onClick={() => openModal('qr', machine)} title="Customer Feedback QR Code" style={{ background: 'transparent', border: '1px solid var(--border-color)', borderRadius: '4px', padding: '0.35rem', cursor: 'pointer', color: '#10b981', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.2s' }}>
-                        <QrCode size={16} />
-                      </button>
-                      <button onClick={() => openModal('view', machine)} title="View Details" style={{ background: 'transparent', border: '1px solid var(--border-color)', borderRadius: '4px', padding: '0.35rem', cursor: 'pointer', color: '#8b5cf6', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.2s' }}>
-                        <Eye size={16} />
-                      </button>
-                      {!isRoUser && (
-                        <>
-                          <button onClick={() => openModal('edit', machine)} title="Edit" style={{ background: 'transparent', border: '1px solid var(--border-color)', borderRadius: '4px', padding: '0.35rem', cursor: 'pointer', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.2s' }}>
-                            <Edit size={16} />
-                          </button>
-                          <button onClick={() => openModal('delete', machine)} title="Delete" style={{ background: '#ef4444', border: 'none', borderRadius: '4px', padding: '0.35rem', cursor: 'pointer', color: 'white', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.2s' }}>
-                            <Trash2 size={16} />
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              );
-            }) : (
-              <tr>
-                <td colSpan="6" style={{ padding: '3rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
-                  No Machines found matching "{searchTerm}"
-                </td>
-              </tr>
+        {/* Search & Filter Bar */}
+        <div className="filter-bar-responsive" style={{ display: 'flex', gap: '1rem', marginBottom: '1.5rem', flexWrap: 'wrap' }}>
+          <div style={{ position: 'relative', flex: '1 1 240px', minWidth: 0 }}>
+            <Search style={{ position: 'absolute', left: '1rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-secondary)' }} size={20} />
+            <input
+              type="text"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder={isRoUser ? "Search machines by ID..." : "Search machines by ID, RO, or OMC..."}
+              autoComplete="off"
+              style={{
+                width: '100%', padding: '0.85rem 2.5rem 0.85rem 3rem',
+                borderRadius: '0.5rem', border: '1px solid var(--border-color)',
+                backgroundColor: 'var(--surface-bg)', color: 'var(--text-primary)', outline: 'none'
+              }}
+            />
+            {searchTerm && (
+              <button
+                onClick={() => setSearchTerm('')}
+                style={{
+                  position: 'absolute', right: '0.75rem', top: '50%', transform: 'translateY(-50%)',
+                  background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--text-secondary)',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center'
+                }}
+                title="Clear search"
+              >
+                <X size={16} />
+              </button>
             )}
-          </tbody>
-
-          {/* Full dataset for @media print */}
-          <tbody className="print-only-table">
-            {filteredMachines.length > 0 ? filteredMachines.map((machine, index) => {
-              const parentRo = getRo(machine.roId);
-              const isRoInactive = (machine.ro_status && String(machine.ro_status).toLowerCase() === 'inactive') || (parentRo && String(parentRo.status || '').toLowerCase() === 'inactive');
-              const s = isRoInactive ? 'INACTIVE' : String(machine.status || '').trim().toUpperCase();
-              const isActive = !isRoInactive && (s === 'ACTIVE' || s === 'ONLINE' || s === 'RUNNING' || s === 'OPERATIONAL');
-              const rating = getMachineRating(machine);
-              return (
-                <tr key={`print-m-${index}`} style={{ borderBottom: '1px solid #cbd5e1' }}>
-                  <td style={{ padding: '8px 10px', fontWeight: 'bold', color: '#1e293b', fontSize: '9pt' }}>{machine.id}</td>
-                  <td style={{ padding: '8px 10px', color: '#334155', fontSize: '9pt' }}>{getClientNameByRo(machine.roId)}</td>
-                  <td style={{ padding: '8px 10px', color: '#334155', fontSize: '9pt' }}>{getRoName(machine.roId) || 'Unassigned'}</td>
-                  <td style={{ padding: '8px 10px', color: isActive ? '#059669' : '#e11d48', fontWeight: 'bold', fontSize: '9pt', textAlign: 'center' }}>{isActive ? 'Active' : 'Inactive'}</td>
-                  <td style={{ padding: '8px 10px', color: '#d97706', fontWeight: 'bold', fontSize: '9pt', textAlign: 'center' }}>★ {Number(rating || 5.0).toFixed(1)}</td>
-                </tr>
-              );
-            }) : null}
-          </tbody>
-        </table>
-        </div>
-        
-        {/* Pagination Controls */}
-        <div className="responsive-pagination" style={{ padding: '1rem 1.5rem', display: 'flex', justifyContent: 'center', alignItems: 'center', borderTop: '1px solid var(--border-color)', backgroundColor: 'rgba(0,0,0,0.01)' }}>
-          <div style={{ display: 'flex', gap: '0.5rem' }}>
-            <button 
-              onClick={() => setCurrentPage(prev => Math.max(prev - 1, 1))}
-              disabled={currentPage === 1}
-              style={{ padding: '0.5rem 1rem', border: '1px solid var(--border-color)', borderRadius: '6px', background: currentPage === 1 ? 'var(--border-color)' : 'var(--surface-bg)', cursor: currentPage === 1 ? 'not-allowed' : 'pointer', color: 'var(--text-primary)', fontWeight: '500' }}
-            >
-              Previous
-            </button>
-            <div style={{ display: 'flex', alignItems: 'center', padding: '0 0.5rem', fontWeight: '600', color: 'var(--text-primary)' }}>
-              {currentPage} / {Math.max(totalPages, 1)}
-            </div>
-            <button 
-              onClick={() => setCurrentPage(prev => Math.min(prev + 1, totalPages))}
-              disabled={currentPage === totalPages || totalPages === 0}
-              style={{ padding: '0.5rem 1rem', border: '1px solid var(--border-color)', borderRadius: '6px', background: currentPage === totalPages || totalPages === 0 ? 'var(--border-color)' : 'var(--surface-bg)', cursor: currentPage === totalPages || totalPages === 0 ? 'not-allowed' : 'pointer', color: 'var(--text-primary)', fontWeight: '500' }}
-            >
-              Next
-            </button>
           </div>
         </div>
-      </div>
+
+        {/* Table */}
+        <div style={{ background: 'var(--surface-bg)', borderRadius: '12px', border: '1px solid var(--border-color)', overflow: 'hidden' }}>
+          <div className="table-scroll-wrap">
+            <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
+              {/* Header for normal screen */}
+              <thead className="screen-table-head">
+                <tr style={{ borderBottom: '1px solid var(--border-color)', fontSize: '0.75rem', color: 'var(--text-secondary)', textTransform: 'uppercase', backgroundColor: 'rgba(0,0,0,0.02)' }}>
+                  <th style={{ padding: '1.25rem 1.5rem', fontWeight: '700' }}>MACHINE ID</th>
+                  {!isRoUser && !isOmcAdmin && <th style={{ padding: '1.25rem 1.5rem', fontWeight: '700' }}>OMC</th>}
+                  {!isRoUser && <th style={{ padding: '1.25rem 1.5rem', fontWeight: '700' }}>ASSIGNED RO</th>}
+                  <th style={{ padding: '1.25rem 1.5rem', fontWeight: '700', textAlign: 'center' }}>STATUS</th>
+                  <th style={{ padding: '1.25rem 1.5rem', fontWeight: '700', textAlign: 'center' }}>RATING</th>
+                  <th style={{ padding: '1.25rem 1.5rem', fontWeight: '700', textAlign: 'center' }}>ACTIONS</th>
+                </tr>
+              </thead>
+
+              {/* Header for @media print */}
+              <thead className="print-only-head">
+                <tr style={{ borderBottom: '2px solid #047857', fontSize: '9pt', color: '#ffffff', textTransform: 'uppercase', backgroundColor: '#059669' }}>
+                  <th style={{ padding: '8px 10px', fontWeight: '700' }}>MACHINE ID</th>
+                  {!isRoUser && !isOmcAdmin && <th style={{ padding: '8px 10px', fontWeight: '700' }}>OMC</th>}
+                  {!isRoUser && <th style={{ padding: '8px 10px', fontWeight: '700' }}>ASSIGNED RO</th>}
+                  <th style={{ padding: '8px 10px', fontWeight: '700', textAlign: 'center' }}>STATUS</th>
+                  <th style={{ padding: '8px 10px', fontWeight: '700', textAlign: 'center' }}>RATING</th>
+                </tr>
+              </thead>
+
+              <tbody className="screen-table-body">
+                {currentMachines.length > 0 ? currentMachines.map((machine, index) => {
+                  const parentRo = getRo(machine.roId);
+                  const isRoInactive = (machine.ro_status && String(machine.ro_status).toLowerCase() === 'inactive') || (parentRo && String(parentRo.status || '').toLowerCase() === 'inactive');
+                  const s = isRoInactive ? 'INACTIVE' : String(machine.status || '').trim().toUpperCase();
+                  const isActive = !isRoInactive && (s === 'ACTIVE' || s === 'ONLINE' || s === 'RUNNING' || s === 'OPERATIONAL');
+                  const rating = getMachineRating(machine);
+                  const isHigh = rating >= 4.5;
+                  return (
+                    <tr key={machine.id} style={{ borderBottom: '1px solid var(--border-color)' }}>
+                      <td style={{ padding: '1.25rem 1.5rem', fontWeight: '600', color: 'var(--text-primary)' }}>{machine.id}</td>
+                      {!isRoUser && !isOmcAdmin && (
+                        <td style={{ padding: '1.25rem 1.5rem', color: 'var(--text-secondary)' }}>
+                          {getClientNameByRo(machine.roId, machine)}
+                        </td>
+                      )}
+                      {!isRoUser && (
+                        <td style={{ padding: '1.25rem 1.5rem' }}>
+                          <span style={{ backgroundColor: 'rgba(139, 92, 246, 0.1)', color: '#8b5cf6', padding: '0.3rem 0.8rem', borderRadius: '4px', fontSize: '0.8rem', fontWeight: '600' }}>
+                            {getRoName(machine.roId) || 'Unassigned'}
+                          </span>
+                        </td>
+                      )}
+                      <td style={{ padding: '1.25rem 1.5rem', textAlign: 'center' }}>
+                        {isActive ? (
+                          <span style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            padding: '0.35rem 0.85rem',
+                            borderRadius: '9999px',
+                            fontSize: '0.8rem',
+                            fontWeight: '600',
+                            backgroundColor: 'rgba(16, 185, 129, 0.12)',
+                            color: '#10b981',
+                            border: '1px solid rgba(16, 185, 129, 0.3)'
+                          }}>
+                            <span style={{ width: '7px', height: '7px', borderRadius: '50%', backgroundColor: '#10b981', display: 'inline-block', boxShadow: '0 0 6px rgba(16, 185, 129, 0.6)' }}></span>
+                            Active
+                          </span>
+                        ) : (
+                          <span style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            padding: '0.35rem 0.85rem',
+                            borderRadius: '9999px',
+                            fontSize: '0.8rem',
+                            fontWeight: '600',
+                            backgroundColor: 'rgba(239, 68, 68, 0.12)',
+                            color: '#ef4444',
+                            border: '1px solid rgba(239, 68, 68, 0.3)'
+                          }}>
+                            <span style={{ width: '7px', height: '7px', borderRadius: '50%', backgroundColor: '#ef4444', display: 'inline-block' }}></span>
+                            Inactive
+                          </span>
+                        )}
+                      </td>
+                      <td style={{ padding: '1.25rem 1.5rem', textAlign: 'center' }}>
+                        <div style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                          padding: '0.35rem 0.75rem',
+                          borderRadius: '8px',
+                          background: isHigh ? 'rgba(245, 158, 11, 0.12)' : 'rgba(16, 185, 129, 0.12)',
+                          border: isHigh ? '1px solid rgba(245, 158, 11, 0.3)' : '1px solid rgba(16, 185, 129, 0.3)'
+                        }}>
+                          <Star size={14} fill="#f59e0b" color="#f59e0b" />
+                          <span style={{
+                            fontWeight: '800',
+                            fontSize: '0.85rem',
+                            color: isHigh ? '#d97706' : '#10b981'
+                          }}>
+                            {rating.toFixed(1)}
+                          </span>
+                        </div>
+                      </td>
+                      <td style={{ padding: '1.25rem 1.5rem' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.75rem' }}>
+                          {isSuperAdmin && (
+                            <button
+                              onClick={() => handleDownloadMachineManual(machine)}
+                              title="Download Machine Manual (1-Page QR PDF)"
+                              style={{ background: 'rgba(37, 99, 235, 0.08)', border: '1px solid rgba(37, 99, 235, 0.3)', borderRadius: '4px', padding: '0.35rem', cursor: 'pointer', color: '#2563eb', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.2s' }}
+                            >
+                              <FileDown size={16} />
+                            </button>
+                          )}
+                          <button onClick={() => openModal('qr', machine)} title="Customer Feedback QR Code" style={{ background: 'transparent', border: '1px solid var(--border-color)', borderRadius: '4px', padding: '0.35rem', cursor: 'pointer', color: '#10b981', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.2s' }}>
+                            <QrCode size={16} />
+                          </button>
+                          <button onClick={() => openModal('view', machine)} title="View Details" style={{ background: 'transparent', border: '1px solid var(--border-color)', borderRadius: '4px', padding: '0.35rem', cursor: 'pointer', color: '#8b5cf6', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.2s' }}>
+                            <Eye size={16} />
+                          </button>
+                          {!isRoUser && (
+                            <>
+                              <button onClick={() => openModal('edit', machine)} title="Edit" style={{ background: 'transparent', border: '1px solid var(--border-color)', borderRadius: '4px', padding: '0.35rem', cursor: 'pointer', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.2s' }}>
+                                <Edit size={16} />
+                              </button>
+                              <button onClick={() => openModal('delete', machine)} title="Delete" style={{ background: '#ef4444', border: 'none', borderRadius: '4px', padding: '0.35rem', cursor: 'pointer', color: 'white', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.2s' }}>
+                                <Trash2 size={16} />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                }) : (
+                  <tr>
+                    <td colSpan={isRoUser ? "4" : (isOmcAdmin ? "5" : "6")} style={{ padding: '3rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
+                      No Machines found matching "{searchTerm}"
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+
+              {/* Full dataset for @media print */}
+              <tbody className="print-only-table">
+                {filteredMachines.length > 0 ? filteredMachines.map((machine, index) => {
+                  const parentRo = getRo(machine.roId);
+                  const isRoInactive = (machine.ro_status && String(machine.ro_status).toLowerCase() === 'inactive') || (parentRo && String(parentRo.status || '').toLowerCase() === 'inactive');
+                  const s = isRoInactive ? 'INACTIVE' : String(machine.status || '').trim().toUpperCase();
+                  const isActive = !isRoInactive && (s === 'ACTIVE' || s === 'ONLINE' || s === 'RUNNING' || s === 'OPERATIONAL');
+                  const rating = getMachineRating(machine);
+                  return (
+                    <tr key={`print-m-${index}`} style={{ borderBottom: '1px solid #cbd5e1' }}>
+                      <td style={{ padding: '8px 10px', fontWeight: 'bold', color: '#1e293b', fontSize: '9pt' }}>{machine.id}</td>
+                      {!isRoUser && !isOmcAdmin && <td style={{ padding: '8px 10px', color: '#334155', fontSize: '9pt' }}>{getClientNameByRo(machine.roId)}</td>}
+                      {!isRoUser && <td style={{ padding: '8px 10px', color: '#334155', fontSize: '9pt' }}>{getRoName(machine.roId) || 'Unassigned'}</td>}
+                      <td style={{ padding: '8px 10px', color: isActive ? '#059669' : '#e11d48', fontWeight: 'bold', fontSize: '9pt', textAlign: 'center' }}>{isActive ? 'Active' : 'Inactive'}</td>
+                      <td style={{ padding: '8px 10px', color: '#d97706', fontWeight: 'bold', fontSize: '9pt', textAlign: 'center' }}>★ {Number(rating || 5.0).toFixed(1)}</td>
+                    </tr>
+                  );
+                }) : null}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Pagination Controls */}
+          <div className="responsive-pagination" style={{ padding: '1rem 1.5rem', display: 'flex', justifyContent: 'center', alignItems: 'center', borderTop: '1px solid var(--border-color)', backgroundColor: 'rgba(0,0,0,0.01)' }}>
+            <div style={{ display: 'flex', gap: '0.5rem' }}>
+              <button
+                onClick={() => setCurrentPage(prev => Math.max(prev - 1, 1))}
+                disabled={currentPage === 1}
+                style={{ padding: '0.5rem 1rem', border: '1px solid var(--border-color)', borderRadius: '6px', background: currentPage === 1 ? 'var(--border-color)' : 'var(--surface-bg)', cursor: currentPage === 1 ? 'not-allowed' : 'pointer', color: 'var(--text-primary)', fontWeight: '500' }}
+              >
+                Previous
+              </button>
+              <div style={{ display: 'flex', alignItems: 'center', padding: '0 0.5rem', fontWeight: '600', color: 'var(--text-primary)' }}>
+                {currentPage} / {Math.max(totalPages, 1)}
+              </div>
+              <button
+                onClick={() => setCurrentPage(prev => Math.min(prev + 1, totalPages))}
+                disabled={currentPage === totalPages || totalPages === 0}
+                style={{ padding: '0.5rem 1rem', border: '1px solid var(--border-color)', borderRadius: '6px', background: currentPage === totalPages || totalPages === 0 ? 'var(--border-color)' : 'var(--surface-bg)', cursor: currentPage === totalPages || totalPages === 0 ? 'not-allowed' : 'pointer', color: 'var(--text-primary)', fontWeight: '500' }}
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* Modal Overlay - instant top-level rendering with backdrop blur */}
       {modalType && (
         <div className="modal-overlay" style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(15, 23, 42, 0.75)', backdropFilter: 'blur(8px)', WebkitBackdropFilter: 'blur(8px)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', overflowY: 'auto', padding: '1rem' }}>
-          <div className="modal-content" style={{ 
-            background: 'var(--surface-bg)', 
-            borderRadius: '16px', 
-            width: '100%', 
-            maxWidth: (modalType === 'view' || modalType === 'qr') ? '660px' : '640px', 
-            maxHeight: '90vh', 
+          <div className="modal-content" style={{
+            background: 'var(--surface-bg)',
+            borderRadius: '16px',
+            width: '100%',
+            maxWidth: (modalType === 'view' || modalType === 'qr') ? '660px' : '640px',
+            maxHeight: '90vh',
             display: 'flex',
             flexDirection: 'column',
-            boxShadow: '0 25px 50px -12px rgba(0,0,0,0.3)', 
-            border: '1px solid var(--border-color)', 
+            boxShadow: '0 25px 50px -12px rgba(0,0,0,0.3)',
+            border: '1px solid var(--border-color)',
             margin: 'auto',
             overflow: 'hidden'
           }}>
-            
-            <div className="modal-header-bar" style={{ 
-              display: 'flex', 
-              justifyContent: 'space-between', 
-              alignItems: 'center', 
+
+            <div className="modal-header-bar" style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
               padding: '1.25rem 1.75rem',
               borderBottom: '1px solid var(--border-color)',
               flexShrink: 0
@@ -1822,533 +1696,557 @@ const Machines = () => {
 
             <div className="modal-scroll-body" style={{ padding: '1.5rem 1.75rem', overflowY: 'auto', flex: 1 }}>
 
-            {/* Modal Content - ADD/EDIT Config */}
-            {(modalType === 'add' || modalType === 'edit') && (
-              <RegisterMachineFormFields
-                mode={modalType}
-                formData={formData}
-                setFormData={setFormData}
-                isDuplicateId={isDuplicateId}
-                isSuperAdmin={isSuperAdmin}
-                isOmcAdmin={isOmcAdmin}
-                isRoUser={isRoUser}
-                omcList={omcList}
-                roList={roList}
-                assignedOmc={assignedOmc}
-                specificRo={specificRo}
-                targetOmcId={targetOmcId}
-                getClientNameByRo={getClientNameByRo}
-                getRoName={getRoName}
-                onCancel={closeModal}
-                onSave={handleSave}
-              />
-            )}
+              {/* Modal Content - ADD/EDIT Config */}
+              {(modalType === 'add' || modalType === 'edit') && (
+                <RegisterMachineFormFields
+                  mode={modalType}
+                  formData={formData}
+                  setFormData={setFormData}
+                  isDuplicateId={isDuplicateId}
+                  isSuperAdmin={isSuperAdmin}
+                  isOmcAdmin={isOmcAdmin}
+                  isRoUser={isRoUser}
+                  omcList={omcList}
+                  roList={roList}
+                  assignedOmc={assignedOmc}
+                  specificRo={specificRo}
+                  targetOmcId={targetOmcId}
+                  getClientNameByRo={getClientNameByRo}
+                  getRoName={getRoName}
+                  onCancel={closeModal}
+                  onSave={handleSave}
+                />
+              )}
 
-            {/* Modal Content - VIEW Details */}
-            {modalType === 'view' && selectedItem && (() => {
-              const selectedAlerts = getMachineAlerts(selectedItem);
-              const itemRating = getMachineRating(selectedItem);
-              const isFlawlessClean = selectedAlerts.length === 0 && itemRating >= 4.5;
-              const hasAlerts = selectedAlerts.length > 0;
+              {/* Modal Content - VIEW Details */}
+              {modalType === 'view' && selectedItem && (() => {
+                const selectedAlerts = getMachineAlerts(selectedItem);
+                const itemRating = getMachineRating(selectedItem);
+                const isFlawlessClean = selectedAlerts.length === 0 && itemRating >= 4.5;
+                const hasAlerts = selectedAlerts.length > 0;
 
-              return (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-                <div style={{ border: '1px solid var(--border-color)', borderRadius: '10px', overflow: 'hidden' }}>
-                  
-                  <div className="view-detail-row">
-                    <div className="view-detail-label">Machine ID</div>
-                    <div className="view-detail-value" style={{ fontWeight: '700' }}>{selectedItem.id}</div>
-                  </div>
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+                    <div style={{ border: '1px solid var(--border-color)', borderRadius: '10px', overflow: 'hidden' }}>
 
-                  <div className="view-detail-row">
-                    <div className="view-detail-label">OMC</div>
-                    <div className="view-detail-value" style={{ fontWeight: '600' }}>{getClientNameByRo(selectedItem.roId)}</div>
-                  </div>
-                  
-                  <div className="view-detail-row">
-                    <div className="view-detail-label">Assigned RO</div>
-                    <div className="view-detail-value" style={{ fontWeight: '600' }}>{getRoName(selectedItem.roId) || 'Unassigned'}</div>
-                  </div>
+                      <div className="view-detail-row">
+                        <div className="view-detail-label">Machine ID</div>
+                        <div className="view-detail-value" style={{ fontWeight: '700' }}>{selectedItem.id}</div>
+                      </div>
 
-                  <div className="view-detail-row">
-                    <div className="view-detail-label">Installation Date</div>
-                    <div className="view-detail-value" style={{ fontWeight: '600' }}>{formatDisplayDate(selectedItem.installDate)}</div>
-                  </div>
+                      {!isRoUser && !isOmcAdmin && (
+                        <div className="view-detail-row">
+                          <div className="view-detail-label">OMC</div>
+                          <div className="view-detail-value" style={{ fontWeight: '600' }}>{getClientNameByRo(selectedItem.roId)}</div>
+                        </div>
+                      )}
 
-                  <div className="view-detail-row">
-                    <div className="view-detail-label">Status</div>
-                    <div className="view-detail-value" style={{ fontWeight: '700' }}>
-                      {(() => {
-                        const s = String(selectedItem.status || '').trim().toUpperCase();
-                        const isActive = s === 'ACTIVE' || s === 'ONLINE' || s === 'RUNNING' || s === 'OPERATIONAL' || (s !== 'INACTIVE' && s !== 'OFFLINE' && s !== 'DISABLED' && s !== '');
-                        return isActive ? (
-                          <span style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '6px',
-                            padding: '0.2rem 0.65rem',
-                            borderRadius: '9999px',
-                            fontSize: '0.75rem',
-                            fontWeight: '600',
-                            backgroundColor: 'rgba(16, 185, 129, 0.12)',
-                            color: '#10b981',
-                            border: '1px solid rgba(16, 185, 129, 0.3)'
-                          }}>
-                            <span style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: '#10b981', display: 'inline-block' }}></span>
-                            Active
-                          </span>
-                        ) : (
-                          <span style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '6px',
-                            padding: '0.2rem 0.65rem',
-                            borderRadius: '9999px',
-                            fontSize: '0.75rem',
-                            fontWeight: '600',
-                            backgroundColor: 'rgba(239, 68, 68, 0.12)',
-                            color: '#ef4444',
-                            border: '1px solid rgba(239, 68, 68, 0.3)'
-                          }}>
-                            <span style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: '#ef4444', display: 'inline-block' }}></span>
-                            Inactive
-                          </span>
-                        );
-                      })()}
-                    </div>
-                  </div>
+                      <div className="view-detail-row">
+                        <div className="view-detail-label">Assigned RO</div>
+                        <div className="view-detail-value" style={{ fontWeight: '600' }}>{getRoName(selectedItem.roId) || 'Unassigned'}</div>
+                      </div>
 
+                      <div className="view-detail-row">
+                        <div className="view-detail-label">Installation Date</div>
+                        <div className="view-detail-value" style={{ fontWeight: '600' }}>{formatDisplayDate(selectedItem.installDate)}</div>
+                      </div>
 
-                  <div className="view-detail-row">
-                    <div className="view-detail-label">WiFi SSID</div>
-                    <div className="view-detail-value" style={{ fontWeight: '600' }}>{selectedItem.wifiName || selectedItem.wifi_name || 'Not Configured'}</div>
-                  </div>
-
-                  <div className="view-detail-row" style={{ alignItems: 'center' }}>
-                    <div className="view-detail-label">WiFi Password</div>
-                    <div className="view-detail-value" style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
-                      {(() => {
-                        const pwd = selectedItem.wifiPassword || selectedItem.wifi_password || '';
-                        if (!pwd) {
-                          return <span style={{ color: 'var(--text-secondary)', fontSize: '0.875rem', fontStyle: 'italic' }}>Not Set</span>;
-                        }
-                        return (
-                          <>
-                            <span style={{ 
-                              fontFamily: showViewWifiPassword ? 'inherit' : 'monospace', 
-                              letterSpacing: showViewWifiPassword ? 'normal' : '2px', 
-                              fontWeight: showViewWifiPassword ? '600' : 'bold',
-                              fontSize: showViewWifiPassword ? '0.875rem' : '1.1rem',
-                              color: 'var(--text-primary)'
-                            }}>
-                              {showViewWifiPassword ? pwd : '••••••••'}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setShowViewWifiPassword(prev => !prev)}
-                              style={{
-                                background: 'none',
-                                border: 'none',
-                                cursor: 'pointer',
-                                padding: '4px',
+                      <div className="view-detail-row">
+                        <div className="view-detail-label">Status</div>
+                        <div className="view-detail-value" style={{ fontWeight: '700' }}>
+                          {(() => {
+                            const parentRo = getRo(selectedItem.roId);
+                            const isRoInactive = (selectedItem.ro_status && String(selectedItem.ro_status).toLowerCase() === 'inactive') || (parentRo && String(parentRo.status || '').toLowerCase() === 'inactive');
+                            const s = String(selectedItem.status || '').trim().toUpperCase();
+                            const isActive = !isRoInactive && ['ACTIVE', 'ONLINE', 'RUNNING', 'OPERATIONAL'].includes(s);
+                            return isActive ? (
+                              <span style={{
                                 display: 'inline-flex',
                                 alignItems: 'center',
-                                justifyContent: 'center',
-                                color: showViewWifiPassword ? '#6366f1' : 'var(--text-secondary)',
-                                borderRadius: '4px',
-                                transition: 'color 0.2s'
-                              }}
-                              title={showViewWifiPassword ? "Hide password" : "Show password"}
-                            >
-                              {showViewWifiPassword ? <EyeOff size={18} /> : <Eye size={18} />}
-                            </button>
-                          </>
-                        );
-                      })()}
-                    </div>
-                  </div>
-
-                  {/* Hygiene Rating Row */}
-                  <div className="view-detail-row" style={{ alignItems: 'center' }}>
-                    <div className="view-detail-label">Hygiene Rating</div>
-                    <div className="view-detail-value" style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
-                      <div style={{ display: 'flex', alignItems: 'center' }}>
-                        {renderRatingStars(itemRating, 16)}
+                                gap: '6px',
+                                padding: '0.2rem 0.65rem',
+                                borderRadius: '9999px',
+                                fontSize: '0.75rem',
+                                fontWeight: '600',
+                                backgroundColor: 'rgba(16, 185, 129, 0.12)',
+                                color: '#10b981',
+                                border: '1px solid rgba(16, 185, 129, 0.3)'
+                              }}>
+                                <span style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: '#10b981', display: 'inline-block' }}></span>
+                                Active
+                              </span>
+                            ) : (
+                              <span style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                padding: '0.2rem 0.65rem',
+                                borderRadius: '9999px',
+                                fontSize: '0.75rem',
+                                fontWeight: '600',
+                                backgroundColor: 'rgba(239, 68, 68, 0.12)',
+                                color: '#ef4444',
+                                border: '1px solid rgba(239, 68, 68, 0.3)'
+                              }}>
+                                <span style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: '#ef4444', display: 'inline-block' }}></span>
+                                Inactive
+                              </span>
+                            );
+                          })()}
+                        </div>
                       </div>
-                      <span style={{ 
-                        padding: '0.2rem 0.6rem', 
-                        borderRadius: '6px', 
-                        background: itemRating >= 4.5 ? 'rgba(245, 158, 11, 0.15)' : 'rgba(16, 185, 129, 0.12)', 
-                        color: itemRating >= 4.5 ? '#d97706' : '#10b981',
-                        fontWeight: '800', 
-                        fontSize: '0.82rem'
-                      }}>
-                        {itemRating.toFixed(1)} / 5.0
-                      </span>
-                      {itemRating >= 4.8 && (
-                        <span style={{ fontSize: '0.75rem', color: '#f59e0b', fontWeight: '700', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                          <Sparkles size={13} /> Top Cleanliness
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Clean Status Row */}
-                  <div className="view-detail-row" style={{ alignItems: 'center' }}>
-                    <div className="view-detail-label">Clean Status</div>
-                    <div className="view-detail-value">
-                      {isFlawlessClean ? (
-                        <span style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '6px',
-                          padding: '0.3rem 0.8rem',
-                          borderRadius: '9999px',
-                          fontSize: '0.78rem',
-                          fontWeight: '700',
-                          backgroundColor: 'rgba(16, 185, 129, 0.12)',
-                          color: '#10b981',
-                          border: '1px solid rgba(16, 185, 129, 0.3)'
-                        }}>
-                          <CheckCircle2 size={15} />
-                          100% Clean & Spotless (0 Active Alerts)
-                        </span>
-                      ) : hasAlerts ? (
-                        <span style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '6px',
-                          padding: '0.3rem 0.8rem',
-                          borderRadius: '9999px',
-                          fontSize: '0.78rem',
-                          fontWeight: '700',
-                          backgroundColor: 'rgba(239, 68, 68, 0.12)',
-                          color: '#ef4444',
-                          border: '1px solid rgba(239, 68, 68, 0.3)'
-                        }}>
-                          <AlertTriangle size={15} />
-                          {selectedAlerts.length} Alert(s) Detected • Needs Cleaning
-                        </span>
-                      ) : (
-                        <span style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '6px',
-                          padding: '0.3rem 0.8rem',
-                          borderRadius: '9999px',
-                          fontSize: '0.78rem',
-                          fontWeight: '700',
-                          backgroundColor: 'rgba(245, 158, 11, 0.12)',
-                          color: '#d97706',
-                          border: '1px solid rgba(245, 158, 11, 0.3)'
-                        }}>
-                          <Sparkles size={15} />
-                          Standard Hygiene ({itemRating.toFixed(1)} Rating)
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </div>
 
 
+                      <div className="view-detail-row">
+                        <div className="view-detail-label">WiFi SSID</div>
+                        <div className="view-detail-value" style={{ fontWeight: '600' }}>{selectedItem.wifiName || selectedItem.wifi_name || 'Not Configured'}</div>
+                      </div>
 
-                {/* LIVE DATA SECTION */}
-                <div>
-                  <div style={{ borderBottom: '1px solid var(--border-color)', paddingBottom: '0.4rem', marginBottom: '0.75rem' }}>
-                    <h3 style={{ fontSize: '0.95rem', fontWeight: 'bold', color: 'var(--text-primary)', margin: 0, letterSpacing: '0.5px' }}>LIVE DATA</h3>
-                  </div>
+                      <div className="view-detail-row" style={{ alignItems: 'center' }}>
+                        <div className="view-detail-label">WiFi Password</div>
+                        <div className="view-detail-value" style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
+                          {(() => {
+                            const pwd = selectedItem.wifiPassword || selectedItem.wifi_password || '';
+                            const hasWifi = Boolean(selectedItem.wifiName || selectedItem.wifi_name);
+                            if (!pwd) {
+                              return (
+                                <span style={{ color: 'var(--text-secondary)', fontSize: '0.875rem', fontStyle: 'italic' }}>
+                                  {hasWifi ? 'Hidden for security (Update in Edit)' : 'Not Set'}
+                                </span>
+                              );
+                            }
+                            return (
+                              <>
+                                <span style={{
+                                  fontFamily: showViewWifiPassword ? 'inherit' : 'monospace',
+                                  letterSpacing: showViewWifiPassword ? 'normal' : '2px',
+                                  fontWeight: showViewWifiPassword ? '600' : 'bold',
+                                  fontSize: showViewWifiPassword ? '0.875rem' : '1.1rem',
+                                  color: 'var(--text-primary)'
+                                }}>
+                                  {showViewWifiPassword ? pwd : '••••••••'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setShowViewWifiPassword(prev => !prev)}
+                                  style={{
+                                    background: 'none',
+                                    border: 'none',
+                                    cursor: 'pointer',
+                                    padding: '4px',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    color: showViewWifiPassword ? '#6366f1' : 'var(--text-secondary)',
+                                    borderRadius: '4px',
+                                    transition: 'color 0.2s'
+                                  }}
+                                  title={showViewWifiPassword ? "Hide password" : "Show password"}
+                                >
+                                  {showViewWifiPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                                </button>
+                              </>
+                            );
+                          })()}
+                        </div>
+                      </div>
 
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '0.75rem' }}>
-                    <div style={{ padding: '0.75rem 1rem', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'var(--surface-bg)' }}>
-                      <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginBottom: '0.25rem', fontWeight: '500' }}>Live Temperature</div>
-                      <div style={{ fontSize: '1rem', fontWeight: '700', color: 'var(--text-primary)' }}>{selectedItem.liveTemp || '28°C'}</div>
-                    </div>
+                      {/* Hygiene Rating Row */}
+                      <div className="view-detail-row" style={{ alignItems: 'center' }}>
+                        <div className="view-detail-label">Hygiene Rating</div>
+                        <div className="view-detail-value" style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+                          <div style={{ display: 'flex', alignItems: 'center' }}>
+                            {renderRatingStars(itemRating, 16)}
+                          </div>
+                          <span style={{
+                            padding: '0.2rem 0.6rem',
+                            borderRadius: '6px',
+                            background: itemRating >= 4.5 ? 'rgba(245, 158, 11, 0.15)' : 'rgba(16, 185, 129, 0.12)',
+                            color: itemRating >= 4.5 ? '#d97706' : '#10b981',
+                            fontWeight: '800',
+                            fontSize: '0.82rem'
+                          }}>
+                            {itemRating.toFixed(1)} / 5.0
+                          </span>
+                          {itemRating >= 4.8 && (
+                            <span style={{ fontSize: '0.75rem', color: '#f59e0b', fontWeight: '700', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                              <Sparkles size={13} /> Top Cleanliness
+                            </span>
+                          )}
+                        </div>
+                      </div>
 
-                    <div style={{ padding: '0.75rem 1rem', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'var(--surface-bg)' }}>
-                      <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginBottom: '0.25rem', fontWeight: '500' }}>Live Water Level</div>
-                      <div style={{ 
-                        fontSize: '1rem', 
-                        fontWeight: '700', 
-                        color: (String(selectedItem.liveWater).toLowerCase().includes('low') || String(selectedItem.liveWater).toLowerCase().includes('empty') || parseInt(selectedItem.liveWater) <= 25) ? '#3b82f6' : '#10b981'
-                      }}>
-                        {(String(selectedItem.liveWater).toLowerCase().includes('low') || String(selectedItem.liveWater).toLowerCase().includes('empty') || parseInt(selectedItem.liveWater) <= 25) ? 'Low' : 'Normal'}
+                      {/* Clean Status Row */}
+                      <div className="view-detail-row" style={{ alignItems: 'center' }}>
+                        <div className="view-detail-label">Clean Status</div>
+                        <div className="view-detail-value">
+                          {isFlawlessClean ? (
+                            <span style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '6px',
+                              padding: '0.3rem 0.8rem',
+                              borderRadius: '9999px',
+                              fontSize: '0.78rem',
+                              fontWeight: '700',
+                              backgroundColor: 'rgba(16, 185, 129, 0.12)',
+                              color: '#10b981',
+                              border: '1px solid rgba(16, 185, 129, 0.3)'
+                            }}>
+                              <CheckCircle2 size={15} />
+                              100% Clean & Spotless (0 Active Alerts)
+                            </span>
+                          ) : hasAlerts ? (
+                            <span style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '6px',
+                              padding: '0.3rem 0.8rem',
+                              borderRadius: '9999px',
+                              fontSize: '0.78rem',
+                              fontWeight: '700',
+                              backgroundColor: 'rgba(239, 68, 68, 0.12)',
+                              color: '#ef4444',
+                              border: '1px solid rgba(239, 68, 68, 0.3)'
+                            }}>
+                              <AlertTriangle size={15} />
+                              {selectedAlerts.length} Alert(s) Detected • Needs Cleaning
+                            </span>
+                          ) : (
+                            <span style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '6px',
+                              padding: '0.3rem 0.8rem',
+                              borderRadius: '9999px',
+                              fontSize: '0.78rem',
+                              fontWeight: '700',
+                              backgroundColor: 'rgba(245, 158, 11, 0.12)',
+                              color: '#d97706',
+                              border: '1px solid rgba(245, 158, 11, 0.3)'
+                            }}>
+                              <Sparkles size={15} />
+                              Standard Hygiene ({itemRating.toFixed(1)} Rating)
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </div>
 
-                    <div style={{ padding: '0.75rem 1rem', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'var(--surface-bg)' }}>
-                      <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginBottom: '0.25rem', fontWeight: '500' }}>Live Humidity</div>
-                      <div style={{ fontSize: '1rem', fontWeight: '700', color: 'var(--text-primary)' }}>{selectedItem.liveHumidity || '50%'}</div>
-                    </div>
 
-                    <div style={{ padding: '0.75rem 1rem', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'var(--surface-bg)' }}>
-                      <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginBottom: '0.25rem', fontWeight: '500' }}>Live VOC / Odour</div>
-                      <div style={{ fontSize: '1rem', fontWeight: '700', color: '#10b981' }}>
-                        {String(selectedItem.liveOdour || '').includes('PPM') ? selectedItem.liveOdour : (String(selectedItem.liveOdour).toLowerCase() === 'normal' ? 'Normal' : `${selectedItem.liveOdour || '40'} PPM`)}
+
+                    {/* LIVE DATA SECTION */}
+                    <div>
+                      <div style={{ borderBottom: '1px solid var(--border-color)', paddingBottom: '0.4rem', marginBottom: '0.75rem' }}>
+                        <h3 style={{ fontSize: '0.95rem', fontWeight: 'bold', color: 'var(--text-primary)', margin: 0, letterSpacing: '0.5px' }}>LIVE DATA</h3>
                       </div>
-                    </div>
 
-                    <div style={{ padding: '0.75rem 1rem', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'var(--surface-bg)' }}>
-                      <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginBottom: '0.25rem', fontWeight: '500' }}>Live NH3</div>
-                      <div style={{ fontSize: '1rem', fontWeight: '700', color: '#0284c7' }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '0.75rem' }}>
                         {(() => {
-                          if (selectedItem.liveNh3) return String(selectedItem.liveNh3).includes('PPM') ? selectedItem.liveNh3 : `${selectedItem.liveNh3} PPM`;
-                          if (selectedItem.live_nh3 !== undefined && selectedItem.live_nh3 !== null) return `${selectedItem.live_nh3} PPM`;
-                          const rawO = String(selectedItem.liveOdour || selectedItem.live_odour || '0').replace(/[^0-9.-]/g, '');
-                          const oNum = parseFloat(rawO);
-                          return isNaN(oNum) || oNum === 0 ? '0 PPM' : `${Math.round(oNum * 0.55)} PPM`;
+                          const isMissing = (val) => val === undefined || val === null || String(val).trim() === '' || String(val).trim() === '—';
+                          const formatUnitVal = (val, unit) => {
+                            if (isMissing(val)) return '—';
+                            const str = String(val).trim();
+                            return unit && !str.includes(unit.trim()) ? `${str}${unit}` : str;
+                          };
+                          const rawTemp = selectedItem.liveTemp ?? selectedItem.live_temp;
+                          const rawWater = selectedItem.liveWater ?? selectedItem.live_water;
+                          const rawWaterMissing = isMissing(rawWater);
+                          const rawWaterLower = String(rawWater ?? '').trim().toLowerCase();
+                          const rawWaterNum = rawWaterLower === '' ? NaN : Number(rawWaterLower.replace('%', '').trim());
+                          const isLowWater = !rawWaterMissing && (
+                            rawWaterLower === '0' ||
+                            rawWaterLower.includes('empty') ||
+                            (rawWaterLower.includes('low') && !rawWaterLower.includes('normal')) ||
+                            (rawWaterLower !== '1' && !rawWaterLower.includes('normal') && !isNaN(rawWaterNum) && rawWaterNum <= 25)
+                          );
+                          const rawHumidity = selectedItem.liveHumidity ?? selectedItem.live_humidity;
+                          const rawOdour = selectedItem.liveOdour ?? selectedItem.live_odour;
+                          const rawNh3 = selectedItem.liveNh3 ?? selectedItem.live_nh3;
+                          const rawH2s = selectedItem.liveH2s ?? selectedItem.live_h2s;
+                          const rawSmoke = selectedItem.liveSmoke ?? selectedItem.live_smoke;
+                          return (
+                            <>
+                              <div style={{ padding: '0.75rem 1rem', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'var(--surface-bg)' }}>
+                                <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginBottom: '0.25rem', fontWeight: '500' }}>Live Temperature</div>
+                                <div style={{ fontSize: '1rem', fontWeight: '700', color: 'var(--text-primary)' }}>{formatUnitVal(rawTemp, '°C')}</div>
+                              </div>
+
+                              <div style={{ padding: '0.75rem 1rem', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'var(--surface-bg)' }}>
+                                <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginBottom: '0.25rem', fontWeight: '500' }}>Live Water Level</div>
+                                <div style={{
+                                  fontSize: '1rem',
+                                  fontWeight: '700',
+                                  color: rawWaterMissing ? 'var(--text-secondary)' : (isLowWater ? '#3b82f6' : '#10b981')
+                                }}>
+                                  {rawWaterMissing ? '—' : (isLowWater ? 'Low' : 'Normal')}
+                                </div>
+                              </div>
+
+                              <div style={{ padding: '0.75rem 1rem', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'var(--surface-bg)' }}>
+                                <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginBottom: '0.25rem', fontWeight: '500' }}>Live Humidity</div>
+                                <div style={{ fontSize: '1rem', fontWeight: '700', color: 'var(--text-primary)' }}>{formatUnitVal(rawHumidity, '%')}</div>
+                              </div>
+
+                              <div style={{ padding: '0.75rem 1rem', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'var(--surface-bg)' }}>
+                                <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginBottom: '0.25rem', fontWeight: '500' }}>Live VOC / Odour</div>
+                                <div style={{ fontSize: '1rem', fontWeight: '700', color: '#10b981' }}>
+                                  {isMissing(rawOdour)
+                                    ? '—'
+                                    : (String(rawOdour).includes('PPM') || String(rawOdour).trim().toLowerCase() === 'normal'
+                                      ? rawOdour
+                                      : `${rawOdour} PPM`)}
+                                </div>
+                              </div>
+
+                              <div style={{ padding: '0.75rem 1rem', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'var(--surface-bg)' }}>
+                                <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginBottom: '0.25rem', fontWeight: '500' }}>Live NH3</div>
+                                <div style={{ fontSize: '1rem', fontWeight: '700', color: '#0284c7' }}>
+                                  {formatUnitVal(rawNh3, ' PPM')}
+                                </div>
+                              </div>
+
+                              <div style={{ padding: '0.75rem 1rem', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'var(--surface-bg)' }}>
+                                <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginBottom: '0.25rem', fontWeight: '500' }}>Live H2S</div>
+                                <div style={{ fontSize: '1rem', fontWeight: '700', color: '#8b5cf6' }}>
+                                  {formatUnitVal(rawH2s, ' PPM')}
+                                </div>
+                              </div>
+
+                              <div style={{ padding: '0.75rem 1rem', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'var(--surface-bg)' }}>
+                                <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginBottom: '0.25rem', fontWeight: '500' }}>Live Smoke</div>
+                                <div style={{ fontSize: '1rem', fontWeight: '700', color: '#ea580c' }}>
+                                  {formatUnitVal(rawSmoke, ' PPM')}
+                                </div>
+                              </div>
+                            </>
+                          );
                         })()}
                       </div>
                     </div>
 
-                    <div style={{ padding: '0.75rem 1rem', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'var(--surface-bg)' }}>
-                      <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginBottom: '0.25rem', fontWeight: '500' }}>Live H2S</div>
-                      <div style={{ fontSize: '1rem', fontWeight: '700', color: '#8b5cf6' }}>
-                        {(() => {
-                          if (selectedItem.liveH2s) return String(selectedItem.liveH2s).includes('PPM') ? selectedItem.liveH2s : `${selectedItem.liveH2s} PPM`;
-                          if (selectedItem.live_h2s !== undefined && selectedItem.live_h2s !== null) return `${selectedItem.live_h2s} PPM`;
-                          const rawO = String(selectedItem.liveOdour || selectedItem.live_odour || '0').replace(/[^0-9.-]/g, '');
-                          const oNum = parseFloat(rawO);
-                          return isNaN(oNum) || oNum === 0 ? '0 PPM' : `${Math.round(oNum * 0.35)} PPM`;
-                        })()}
+                    {/* ALERT THRESHOLDS CONFIGURATION SECTION */}
+                    <div>
+                      <div style={{ borderBottom: '1px solid var(--border-color)', paddingBottom: '0.4rem', marginBottom: '0.75rem' }}>
+                        <h3 style={{ fontSize: '0.95rem', fontWeight: 'bold', color: 'var(--text-primary)', margin: 0 }}>Alert Thresholds Configuration</h3>
+                      </div>
+
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+                        {/* Temp Limits */}
+                        <div>
+                          <div style={{ fontSize: '0.8rem', fontWeight: '600', color: 'var(--text-secondary)', marginBottom: '0.4rem' }}>Temp Alert Trigger (°C Limits)</div>
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '0.75rem' }}>
+                            <div style={{ padding: '0.6rem 0.8rem', borderRadius: '8px', border: '1px solid #10b981', background: 'rgba(16,185,129,0.05)' }}>
+                              <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontWeight: '500' }}>Low Alert (≤20°C)</div>
+                              <div style={{ fontSize: '0.9rem', fontWeight: '700', color: '#10b981', marginTop: '2px' }}>{selectedItem.tempLimitLow || '20'}°C</div>
+                            </div>
+                            <div style={{ padding: '0.6rem 0.8rem', borderRadius: '8px', border: '1px solid #ef4444', background: 'rgba(239,68,68,0.05)' }}>
+                              <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontWeight: '500' }}>Danger Alert (≥41°C)</div>
+                              <div style={{ fontSize: '0.9rem', fontWeight: '700', color: '#ef4444', marginTop: '2px' }}>{selectedItem.tempLimitDanger || '41'}°C</div>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Humidity Limits */}
+                        <div>
+                          <div style={{ fontSize: '0.8rem', fontWeight: '600', color: 'var(--text-secondary)', marginBottom: '0.4rem' }}>Humidity Alert Trigger (% Limits)</div>
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '0.75rem' }}>
+                            <div style={{ padding: '0.6rem 0.8rem', borderRadius: '8px', border: '1px solid #10b981', background: 'rgba(16,185,129,0.05)' }}>
+                              <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontWeight: '500' }}>Low Alert (≤35%)</div>
+                              <div style={{ fontSize: '0.9rem', fontWeight: '700', color: '#10b981', marginTop: '2px' }}>{selectedItem.humidityLimitLow || '35'}%</div>
+                            </div>
+                            <div style={{ padding: '0.6rem 0.8rem', borderRadius: '8px', border: '1px solid #ef4444', background: 'rgba(239,68,68,0.05)' }}>
+                              <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontWeight: '500' }}>Danger Alert (≥76%)</div>
+                              <div style={{ fontSize: '0.9rem', fontWeight: '700', color: '#ef4444', marginTop: '2px' }}>{selectedItem.humidityLimitDanger || '76'}%</div>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Odour Limits */}
+                        <div>
+                          <div style={{ fontSize: '0.8rem', fontWeight: '600', color: 'var(--text-secondary)', marginBottom: '0.4rem' }}>Odour Alert Trigger (0-100 Limits)</div>
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '0.75rem' }}>
+                            <div style={{ padding: '0.6rem 0.8rem', borderRadius: '8px', border: '1px solid #10b981', background: 'rgba(16,185,129,0.05)' }}>
+                              <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontWeight: '500' }}>Low Alert (≤{selectedItem.odourLimitLow || '40'} PPM)</div>
+                              <div style={{ fontSize: '0.9rem', fontWeight: '700', color: '#10b981', marginTop: '2px' }}>{selectedItem.odourLimitLow || '40'} PPM</div>
+                            </div>
+                            <div style={{ padding: '0.6rem 0.8rem', borderRadius: '8px', border: '1px solid #ef4444', background: 'rgba(239,68,68,0.05)' }}>
+                              <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontWeight: '500' }}>Danger Alert (≥{selectedItem.odourLimitDanger || '71'} PPM)</div>
+                              <div style={{ fontSize: '0.9rem', fontWeight: '700', color: '#ef4444', marginTop: '2px' }}>{selectedItem.odourLimitDanger || '71'} PPM</div>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* NH3 Limits */}
+                        <div>
+                          <div style={{ fontSize: '0.8rem', fontWeight: '600', color: 'var(--text-secondary)', marginBottom: '0.4rem' }}>NH3 Alert Trigger (Ammonia Limits)</div>
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '0.75rem' }}>
+                            <div style={{ padding: '0.6rem 0.8rem', borderRadius: '8px', border: '1px solid #10b981', background: 'rgba(16,185,129,0.05)' }}>
+                              <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontWeight: '500' }}>Low Alert (≤{selectedItem.nh3LimitLow || '25'} PPM)</div>
+                              <div style={{ fontSize: '0.9rem', fontWeight: '700', color: '#10b981', marginTop: '2px' }}>{selectedItem.nh3LimitLow || '25'} PPM</div>
+                            </div>
+                            <div style={{ padding: '0.6rem 0.8rem', borderRadius: '8px', border: '1px solid #ef4444', background: 'rgba(239,68,68,0.05)' }}>
+                              <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontWeight: '500' }}>Danger Alert (≥{selectedItem.nh3LimitDanger || '50'} PPM)</div>
+                              <div style={{ fontSize: '0.9rem', fontWeight: '700', color: '#ef4444', marginTop: '2px' }}>{selectedItem.nh3LimitDanger || '50'} PPM</div>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* H2S Limits */}
+                        <div>
+                          <div style={{ fontSize: '0.8rem', fontWeight: '600', color: 'var(--text-secondary)', marginBottom: '0.4rem' }}>H2S Alert Trigger (Hydrogen Sulfide Limits)</div>
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '0.75rem' }}>
+                            <div style={{ padding: '0.6rem 0.8rem', borderRadius: '8px', border: '1px solid #10b981', background: 'rgba(16,185,129,0.05)' }}>
+                              <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontWeight: '500' }}>Low Alert (≤{selectedItem.h2sLimitLow || '10'} PPM)</div>
+                              <div style={{ fontSize: '0.9rem', fontWeight: '700', color: '#10b981', marginTop: '2px' }}>{selectedItem.h2sLimitLow || '10'} PPM</div>
+                            </div>
+                            <div style={{ padding: '0.6rem 0.8rem', borderRadius: '8px', border: '1px solid #ef4444', background: 'rgba(239,68,68,0.05)' }}>
+                              <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontWeight: '500' }}>Danger Alert (≥{selectedItem.h2sLimitDanger || '20'} PPM)</div>
+                              <div style={{ fontSize: '0.9rem', fontWeight: '700', color: '#ef4444', marginTop: '2px' }}>{selectedItem.h2sLimitDanger || '20'} PPM</div>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Smoke Limits */}
+                        <div>
+                          <div style={{ fontSize: '0.8rem', fontWeight: '600', color: 'var(--text-secondary)', marginBottom: '0.4rem' }}>Smoke Sensor Alert Trigger (PPM Limits)</div>
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '0.75rem' }}>
+                            <div style={{ padding: '0.6rem 0.8rem', borderRadius: '8px', border: '1px solid #10b981', background: 'rgba(16,185,129,0.05)' }}>
+                              <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontWeight: '500' }}>Safe / Low Alert (≤{selectedItem.smokeLimitLow || '100'} PPM)</div>
+                              <div style={{ fontSize: '0.9rem', fontWeight: '700', color: '#10b981', marginTop: '2px' }}>{selectedItem.smokeLimitLow || '100'} PPM</div>
+                            </div>
+                            <div style={{ padding: '0.6rem 0.8rem', borderRadius: '8px', border: '1px solid #ef4444', background: 'rgba(239,68,68,0.05)' }}>
+                              <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontWeight: '500' }}>Danger Alert (≥{selectedItem.smokeLimitDanger || '300'} PPM)</div>
+                              <div style={{ fontSize: '0.9rem', fontWeight: '700', color: '#ef4444', marginTop: '2px' }}>{selectedItem.smokeLimitDanger || '300'} PPM</div>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Water Level Trigger */}
+                        <div>
+                          <div style={{ fontSize: '0.8rem', fontWeight: '600', color: 'var(--text-secondary)', marginBottom: '0.4rem' }}>Water Level Alert Trigger</div>
+                          <div style={{ padding: '0.6rem 1rem', borderRadius: '8px', border: selectedItem.waterLevelTrigger === 'Disabled' ? '1px solid var(--border-color)' : '1px solid #3b82f6', background: selectedItem.waterLevelTrigger === 'Disabled' ? 'var(--surface-bg)' : 'rgba(59,130,246,0.05)', display: 'inline-block' }}>
+                            <span style={{ fontSize: '0.85rem', fontWeight: '700', color: selectedItem.waterLevelTrigger === 'Disabled' ? 'var(--text-secondary)' : '#3b82f6' }}>
+                              {selectedItem.waterLevelTrigger === 'Disabled' ? 'Disabled' : 'Low (Refill Required)'}
+                            </span>
+                          </div>
+                        </div>
                       </div>
                     </div>
 
-                    <div style={{ padding: '0.75rem 1rem', borderRadius: '8px', border: '1px solid var(--border-color)', background: 'var(--surface-bg)' }}>
-                      <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginBottom: '0.25rem', fontWeight: '500' }}>Live Smoke</div>
-                      <div style={{ fontSize: '1rem', fontWeight: '700', color: '#ea580c' }}>
-                        {(() => {
-                          const rawSm = selectedItem.liveSmoke ?? selectedItem.live_smoke;
-                          if (rawSm !== undefined && rawSm !== null && String(rawSm).trim() !== '') {
-                            return String(rawSm).includes('PPM') ? rawSm : `${rawSm} PPM`;
-                          }
-                          return '0 PPM';
-                        })()}
+                  </div>
+                );
+              })()}
+
+              {modalType === 'qr' && selectedItem && (() => {
+                const basePath = (import.meta.env.BASE_URL || '/').endsWith('/')
+                  ? (import.meta.env.BASE_URL || '/')
+                  : `${import.meta.env.BASE_URL}/`;
+                const machineParam = encodeURIComponent(selectedItem.name || selectedItem.id);
+                const feedbackUrl = `${window.location.origin}${basePath}feedback/${machineParam}`;
+                return (
+                  <div style={{ textAlign: 'center', padding: '0.5rem 0' }}>
+                    <div style={{
+                      background: '#ffffff',
+                      padding: '1.25rem',
+                      borderRadius: '16px',
+                      display: 'inline-block',
+                      boxShadow: '0 10px 25px -5px rgba(0,0,0,0.1)',
+                      border: '2px solid #e2e8f0',
+                      marginBottom: '1rem'
+                    }}>
+                      <QRCodeSVG
+                        id="machine-qr-code-svg"
+                        value={feedbackUrl}
+                        size={200}
+                        level="H"
+                        includeMargin={true}
+                      />
+                    </div>
+
+                    <div style={{ marginBottom: '1rem' }}>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', background: 'rgba(139, 92, 246, 0.1)', color: '#8b5cf6', padding: '0.25rem 0.75rem', borderRadius: '999px', fontWeight: '800', fontSize: '0.9rem' }}>
+                        Machine ID: {selectedItem.id || selectedItem.name}
                       </div>
+                      <div style={{ fontSize: '1rem', fontWeight: '700', color: 'var(--text-primary)', marginTop: '0.4rem' }}>
+                        {getRoName(selectedItem.roId) || 'Petrol Pump Retail Outlet'}
+                      </div>
+                      <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: '0.2rem' }}>
+                        {getClientNameByRo(selectedItem.roId)} • Smart Eco-Toilet
+                      </div>
+                    </div>
+
+
+                    <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'center', flexWrap: 'wrap' }}>
+                      <button
+                        onClick={() => window.open(feedbackUrl, '_blank')}
+                        style={{
+                          padding: '0.65rem 1.25rem',
+                          borderRadius: '8px',
+                          border: '1px solid #8b5cf6',
+                          background: 'rgba(139, 92, 246, 0.1)',
+                          color: '#8b5cf6',
+                          fontWeight: '700',
+                          fontSize: '0.85rem',
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '6px'
+                        }}
+                      >
+                        <Eye size={16} /> Open Feedback Screen
+                      </button>
+                      <button
+                        onClick={() => downloadQRCode(selectedItem)}
+                        style={{
+                          padding: '0.65rem 1.5rem',
+                          borderRadius: '8px',
+                          border: 'none',
+                          background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
+                          color: '#ffffff',
+                          fontWeight: '700',
+                          fontSize: '0.85rem',
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '6px',
+                          boxShadow: '0 4px 12px rgba(16, 185, 129, 0.3)'
+                        }}
+                      >
+                        <Download size={16} /> Download QR
+                      </button>
                     </div>
                   </div>
-                </div>
+                );
+              })()}
 
-                {/* ALERT THRESHOLDS CONFIGURATION SECTION */}
-                <div>
-                  <div style={{ borderBottom: '1px solid var(--border-color)', paddingBottom: '0.4rem', marginBottom: '0.75rem' }}>
-                    <h3 style={{ fontSize: '0.95rem', fontWeight: 'bold', color: 'var(--text-primary)', margin: 0 }}>Alert Thresholds Configuration</h3>
+              {modalType === 'delete' && selectedItem && (
+                <div style={{ textAlign: 'center', padding: '1rem 0 0.5rem 0' }}>
+                  <div style={{ width: '56px', height: '56px', borderRadius: '50%', background: 'rgba(239, 68, 68, 0.1)', color: '#ef4444', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 1.25rem auto' }}>
+                    <AlertTriangle size={30} />
                   </div>
-
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
-                    {/* Temp Limits */}
-                    <div>
-                      <div style={{ fontSize: '0.8rem', fontWeight: '600', color: 'var(--text-secondary)', marginBottom: '0.4rem' }}>Temp Alert Trigger (°C Limits)</div>
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '0.75rem' }}>
-                        <div style={{ padding: '0.6rem 0.8rem', borderRadius: '8px', border: '1px solid #10b981', background: 'rgba(16,185,129,0.05)' }}>
-                          <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontWeight: '500' }}>Low Alert (≤20°C)</div>
-                          <div style={{ fontSize: '0.9rem', fontWeight: '700', color: '#10b981', marginTop: '2px' }}>{selectedItem.tempLimitLow || '20'}°C</div>
-                        </div>
-                        <div style={{ padding: '0.6rem 0.8rem', borderRadius: '8px', border: '1px solid #ef4444', background: 'rgba(239,68,68,0.05)' }}>
-                          <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontWeight: '500' }}>Danger Alert (≥41°C)</div>
-                          <div style={{ fontSize: '0.9rem', fontWeight: '700', color: '#ef4444', marginTop: '2px' }}>{selectedItem.tempLimitDanger || '41'}°C</div>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Humidity Limits */}
-                    <div>
-                      <div style={{ fontSize: '0.8rem', fontWeight: '600', color: 'var(--text-secondary)', marginBottom: '0.4rem' }}>Humidity Alert Trigger (% Limits)</div>
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '0.75rem' }}>
-                        <div style={{ padding: '0.6rem 0.8rem', borderRadius: '8px', border: '1px solid #10b981', background: 'rgba(16,185,129,0.05)' }}>
-                          <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontWeight: '500' }}>Low Alert (≤35%)</div>
-                          <div style={{ fontSize: '0.9rem', fontWeight: '700', color: '#10b981', marginTop: '2px' }}>{selectedItem.humidityLimitLow || '35'}%</div>
-                        </div>
-                        <div style={{ padding: '0.6rem 0.8rem', borderRadius: '8px', border: '1px solid #ef4444', background: 'rgba(239,68,68,0.05)' }}>
-                          <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontWeight: '500' }}>Danger Alert (≥76%)</div>
-                          <div style={{ fontSize: '0.9rem', fontWeight: '700', color: '#ef4444', marginTop: '2px' }}>{selectedItem.humidityLimitDanger || '76'}%</div>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Odour Limits */}
-                    <div>
-                      <div style={{ fontSize: '0.8rem', fontWeight: '600', color: 'var(--text-secondary)', marginBottom: '0.4rem' }}>Odour Alert Trigger (0-100 Limits)</div>
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '0.75rem' }}>
-                        <div style={{ padding: '0.6rem 0.8rem', borderRadius: '8px', border: '1px solid #10b981', background: 'rgba(16,185,129,0.05)' }}>
-                          <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontWeight: '500' }}>Low Alert (≤{selectedItem.odourLimitLow || '40'} PPM)</div>
-                          <div style={{ fontSize: '0.9rem', fontWeight: '700', color: '#10b981', marginTop: '2px' }}>{selectedItem.odourLimitLow || '40'} PPM</div>
-                        </div>
-                        <div style={{ padding: '0.6rem 0.8rem', borderRadius: '8px', border: '1px solid #ef4444', background: 'rgba(239,68,68,0.05)' }}>
-                          <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontWeight: '500' }}>Danger Alert (≥{selectedItem.odourLimitDanger || '71'} PPM)</div>
-                          <div style={{ fontSize: '0.9rem', fontWeight: '700', color: '#ef4444', marginTop: '2px' }}>{selectedItem.odourLimitDanger || '71'} PPM</div>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* NH3 Limits */}
-                    <div>
-                      <div style={{ fontSize: '0.8rem', fontWeight: '600', color: 'var(--text-secondary)', marginBottom: '0.4rem' }}>NH3 Alert Trigger (Ammonia Limits)</div>
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '0.75rem' }}>
-                        <div style={{ padding: '0.6rem 0.8rem', borderRadius: '8px', border: '1px solid #10b981', background: 'rgba(16,185,129,0.05)' }}>
-                          <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontWeight: '500' }}>Low Alert (≤{selectedItem.nh3LimitLow || '25'} PPM)</div>
-                          <div style={{ fontSize: '0.9rem', fontWeight: '700', color: '#10b981', marginTop: '2px' }}>{selectedItem.nh3LimitLow || '25'} PPM</div>
-                        </div>
-                        <div style={{ padding: '0.6rem 0.8rem', borderRadius: '8px', border: '1px solid #ef4444', background: 'rgba(239,68,68,0.05)' }}>
-                          <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontWeight: '500' }}>Danger Alert (≥{selectedItem.nh3LimitDanger || '50'} PPM)</div>
-                          <div style={{ fontSize: '0.9rem', fontWeight: '700', color: '#ef4444', marginTop: '2px' }}>{selectedItem.nh3LimitDanger || '50'} PPM</div>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* H2S Limits */}
-                    <div>
-                      <div style={{ fontSize: '0.8rem', fontWeight: '600', color: 'var(--text-secondary)', marginBottom: '0.4rem' }}>H2S Alert Trigger (Hydrogen Sulfide Limits)</div>
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '0.75rem' }}>
-                        <div style={{ padding: '0.6rem 0.8rem', borderRadius: '8px', border: '1px solid #10b981', background: 'rgba(16,185,129,0.05)' }}>
-                          <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontWeight: '500' }}>Low Alert (≤{selectedItem.h2sLimitLow || '10'} PPM)</div>
-                          <div style={{ fontSize: '0.9rem', fontWeight: '700', color: '#10b981', marginTop: '2px' }}>{selectedItem.h2sLimitLow || '10'} PPM</div>
-                        </div>
-                        <div style={{ padding: '0.6rem 0.8rem', borderRadius: '8px', border: '1px solid #ef4444', background: 'rgba(239,68,68,0.05)' }}>
-                          <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontWeight: '500' }}>Danger Alert (≥{selectedItem.h2sLimitDanger || '20'} PPM)</div>
-                          <div style={{ fontSize: '0.9rem', fontWeight: '700', color: '#ef4444', marginTop: '2px' }}>{selectedItem.h2sLimitDanger || '20'} PPM</div>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Smoke Limits */}
-                    <div>
-                      <div style={{ fontSize: '0.8rem', fontWeight: '600', color: 'var(--text-secondary)', marginBottom: '0.4rem' }}>Smoke Sensor Alert Trigger (PPM Limits)</div>
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '0.75rem' }}>
-                        <div style={{ padding: '0.6rem 0.8rem', borderRadius: '8px', border: '1px solid #10b981', background: 'rgba(16,185,129,0.05)' }}>
-                          <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontWeight: '500' }}>Safe / Low Alert (≤{selectedItem.smokeLimitLow || '100'} PPM)</div>
-                          <div style={{ fontSize: '0.9rem', fontWeight: '700', color: '#10b981', marginTop: '2px' }}>{selectedItem.smokeLimitLow || '100'} PPM</div>
-                        </div>
-                        <div style={{ padding: '0.6rem 0.8rem', borderRadius: '8px', border: '1px solid #ef4444', background: 'rgba(239,68,68,0.05)' }}>
-                          <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontWeight: '500' }}>Danger Alert (≥{selectedItem.smokeLimitDanger || '300'} PPM)</div>
-                          <div style={{ fontSize: '0.9rem', fontWeight: '700', color: '#ef4444', marginTop: '2px' }}>{selectedItem.smokeLimitDanger || '300'} PPM</div>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Water Level Trigger */}
-                    <div>
-                      <div style={{ fontSize: '0.8rem', fontWeight: '600', color: 'var(--text-secondary)', marginBottom: '0.4rem' }}>Water Level Alert Trigger</div>
-                      <div style={{ padding: '0.6rem 1rem', borderRadius: '8px', border: selectedItem.waterLevelTrigger === 'Disabled' ? '1px solid var(--border-color)' : '1px solid #3b82f6', background: selectedItem.waterLevelTrigger === 'Disabled' ? 'var(--surface-bg)' : 'rgba(59,130,246,0.05)', display: 'inline-block' }}>
-                        <span style={{ fontSize: '0.85rem', fontWeight: '700', color: selectedItem.waterLevelTrigger === 'Disabled' ? 'var(--text-secondary)' : '#3b82f6' }}>
-                          {selectedItem.waterLevelTrigger === 'Disabled' ? 'Disabled' : 'Low (Refill Required)'}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-              </div>
-            ); })()}
-
-            {modalType === 'qr' && selectedItem && (() => {
-              const basePath = (import.meta.env.BASE_URL || '/').endsWith('/') 
-                ? (import.meta.env.BASE_URL || '/') 
-                : `${import.meta.env.BASE_URL}/`;
-              const machineParam = encodeURIComponent(selectedItem.name || selectedItem.id);
-              const feedbackUrl = `${window.location.origin}${basePath}feedback/${machineParam}`;
-              return (
-                <div style={{ textAlign: 'center', padding: '0.5rem 0' }}>
-                  <div style={{ 
-                    background: '#ffffff', 
-                    padding: '1.25rem', 
-                    borderRadius: '16px', 
-                    display: 'inline-block',
-                    boxShadow: '0 10px 25px -5px rgba(0,0,0,0.1)',
-                    border: '2px solid #e2e8f0',
-                    marginBottom: '1rem'
-                  }}>
-                    <QRCodeSVG 
-                      id="machine-qr-code-svg"
-                      value={feedbackUrl} 
-                      size={200} 
-                      level="H" 
-                      includeMargin={true}
-                    />
-                  </div>
-
-                  <div style={{ marginBottom: '1rem' }}>
-                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', background: 'rgba(139, 92, 246, 0.1)', color: '#8b5cf6', padding: '0.25rem 0.75rem', borderRadius: '999px', fontWeight: '800', fontSize: '0.9rem' }}>
-                      Machine ID: {selectedItem.id || selectedItem.name}
-                    </div>
-                    <div style={{ fontSize: '1rem', fontWeight: '700', color: 'var(--text-primary)', marginTop: '0.4rem' }}>
-                      {getRoName(selectedItem.roId) || 'Petrol Pump Retail Outlet'}
-                    </div>
-                    <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: '0.2rem' }}>
-                      {getClientNameByRo(selectedItem.roId)} • Smart Eco-Toilet
-                    </div>
-                  </div>
-
-
-                  <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'center', flexWrap: 'wrap' }}>
+                  <h3 style={{ fontSize: '1.25rem', fontWeight: 'bold', color: 'var(--text-primary)', margin: '0 0 0.5rem 0' }}>
+                    Delete Machine Confirmation
+                  </h3>
+                  <p style={{ color: 'var(--text-secondary)', fontSize: '0.95rem', margin: '0 0 1.5rem 0', lineHeight: '1.5' }}>
+                    Are you sure you want to delete Machine <strong style={{ color: 'var(--text-primary)' }}>"{selectedItem.name || selectedItem.id}"</strong>? All telemetry logs and alerts for this machine will be permanently removed. This action cannot be undone.
+                  </p>
+                  <div className="modal-actions-row" style={{ display: 'flex', gap: '0.75rem', justifyContent: 'center' }}>
                     <button
-                      onClick={() => window.open(feedbackUrl, '_blank')}
-                      style={{
-                        padding: '0.65rem 1.25rem',
-                        borderRadius: '8px',
-                        border: '1px solid #8b5cf6',
-                        background: 'rgba(139, 92, 246, 0.1)',
-                        color: '#8b5cf6',
-                        fontWeight: '700',
-                        fontSize: '0.85rem',
-                        cursor: 'pointer',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '6px'
-                      }}
+                      onClick={closeModal}
+                      style={{ padding: '0.65rem 1.5rem', border: '1px solid var(--border-color)', background: 'var(--surface-bg)', borderRadius: '8px', cursor: 'pointer', color: 'var(--text-secondary)', fontWeight: '600' }}
                     >
-                      <Eye size={16} /> Open Feedback Screen
+                      Cancel
                     </button>
                     <button
-                      onClick={() => downloadQRCode(selectedItem)}
-                      style={{
-                        padding: '0.65rem 1.5rem',
-                        borderRadius: '8px',
-                        border: 'none',
-                        background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-                        color: '#ffffff',
-                        fontWeight: '700',
-                        fontSize: '0.85rem',
-                        cursor: 'pointer',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '6px',
-                        boxShadow: '0 4px 12px rgba(16, 185, 129, 0.3)'
-                      }}
+                      onClick={() => handleDelete(selectedItem)}
+                      style={{ padding: '0.65rem 1.5rem', border: 'none', background: '#ef4444', color: '#ffffff', borderRadius: '8px', cursor: 'pointer', fontWeight: '600', display: 'flex', alignItems: 'center', gap: '0.4rem' }}
                     >
-                      <Download size={16} /> Download QR
+                      <Trash2 size={16} /> Yes, Delete Machine
                     </button>
                   </div>
                 </div>
-              );
-            })()}
-
-            {modalType === 'delete' && selectedItem && (
-              <div style={{ textAlign: 'center', padding: '1rem 0 0.5rem 0' }}>
-                <div style={{ width: '56px', height: '56px', borderRadius: '50%', background: 'rgba(239, 68, 68, 0.1)', color: '#ef4444', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 1.25rem auto' }}>
-                  <AlertTriangle size={30} />
-                </div>
-                <h3 style={{ fontSize: '1.25rem', fontWeight: 'bold', color: 'var(--text-primary)', margin: '0 0 0.5rem 0' }}>
-                  Delete Machine Confirmation
-                </h3>
-                <p style={{ color: 'var(--text-secondary)', fontSize: '0.95rem', margin: '0 0 1.5rem 0', lineHeight: '1.5' }}>
-                  Are you sure you want to delete Machine <strong style={{ color: 'var(--text-primary)' }}>"{selectedItem.name || selectedItem.id}"</strong>? All telemetry logs and alerts for this machine will be permanently removed. This action cannot be undone.
-                </p>
-                <div className="modal-actions-row" style={{ display: 'flex', gap: '0.75rem', justifyContent: 'center' }}>
-                  <button 
-                    onClick={closeModal} 
-                    style={{ padding: '0.65rem 1.5rem', border: '1px solid var(--border-color)', background: 'var(--surface-bg)', borderRadius: '8px', cursor: 'pointer', color: 'var(--text-secondary)', fontWeight: '600' }}
-                  >
-                    Cancel
-                  </button>
-                  <button 
-                    onClick={() => handleDelete(selectedItem)} 
-                    style={{ padding: '0.65rem 1.5rem', border: 'none', background: '#ef4444', color: '#ffffff', borderRadius: '8px', cursor: 'pointer', fontWeight: '600', display: 'flex', alignItems: 'center', gap: '0.4rem' }}
-                  >
-                    <Trash2 size={16} /> Yes, Delete Machine
-                  </button>
-                </div>
-              </div>
-            )}
+              )}
 
             </div>
           </div>

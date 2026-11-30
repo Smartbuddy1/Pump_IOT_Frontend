@@ -45,10 +45,18 @@ const locations = [
   { name: 'Various Locations', district: 'Odisha', state: 'Odisha', coords: [20.9517, 85.0985], units: 12, org: 'Project Site' },
 ];
 
+const escapeHtml = (val) => String(val ?? '')
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+  .replace(/'/g, '&#39;');
+
 const InstallationsMap = () => {
   const mapRef = useRef(null);
   const layerGroupRef = useRef(null);
   const [mapLoaded, setMapLoaded] = useState(false);
+  const [mapError, setMapError] = useState(false);
   
   // Filtering States
   const [selectedState, setSelectedState] = useState('');
@@ -61,31 +69,45 @@ const InstallationsMap = () => {
     : [];
 
   useEffect(() => {
-    // Load Leaflet CSS and JS dynamically from CDN
-    const loadLeaflet = () => {
-      if (!document.getElementById('leaflet-css')) {
-        const link = document.createElement('link');
-        link.id = 'leaflet-css';
-        link.rel = 'stylesheet';
-        link.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
-        document.head.appendChild(link);
-      }
-
-      if (!document.getElementById('leaflet-js')) {
-        const script = document.createElement('script');
-        script.id = 'leaflet-js';
-        script.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
-        script.async = true;
-        script.onload = () => setMapLoaded(true);
-        document.body.appendChild(script);
-      } else {
-        if (window.L) setMapLoaded(true);
+    let active = true;
+    const onScriptLoad = () => {
+      if (active) {
+        setMapError(false);
+        setMapLoaded(true);
       }
     };
+    const onScriptError = () => {
+      if (active) setMapError(true);
+    };
 
-    loadLeaflet();
+    if (!document.getElementById('leaflet-css')) {
+      const link = document.createElement('link');
+      link.id = 'leaflet-css';
+      link.rel = 'stylesheet';
+      link.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+      document.head.appendChild(link);
+    }
+
+    let script = document.getElementById('leaflet-js');
+    if (!script) {
+      script = document.createElement('script');
+      script.id = 'leaflet-js';
+      script.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+      script.async = true;
+      script.addEventListener('load', onScriptLoad);
+      script.addEventListener('error', onScriptError);
+      document.body.appendChild(script);
+    } else if (window.L) {
+      setMapLoaded(true);
+    } else {
+      script.addEventListener('load', onScriptLoad);
+      script.addEventListener('error', onScriptError);
+    }
 
     return () => {
+      active = false;
+      script?.removeEventListener('load', onScriptLoad);
+      script?.removeEventListener('error', onScriptError);
       if (mapRef.current) {
         mapRef.current.remove();
         mapRef.current = null;
@@ -185,15 +207,15 @@ const InstallationsMap = () => {
 
       const popupContent = `
         <div style="padding: 0.2rem; min-width: 180px;">
-          <h4 style="margin: 0 0 0.5rem 0; font-weight: bold; color: #1e293b; font-size: 1.1rem; font-family: Cambria, Georgia, serif;">${loc.name}</h4>
+          <h4 style="margin: 0 0 0.5rem 0; font-weight: bold; color: #1e293b; font-size: 1.1rem; font-family: Cambria, Georgia, serif;">${escapeHtml(loc.name)}</h4>
           <p style="margin: 0 0 0.2rem 0; font-size: 0.9rem; color: #64748b; font-family: Cambria, Georgia, serif;">
-            <strong>District/State:</strong> ${loc.district}, ${loc.state}
+            <strong>District/State:</strong> ${escapeHtml(loc.district)}, ${escapeHtml(loc.state)}
           </p>
           <p style="margin: 0 0 0.2rem 0; font-size: 0.9rem; color: #64748b; font-family: Cambria, Georgia, serif;">
-            <strong>Organization:</strong> ${loc.org}
+            <strong>Organization:</strong> ${escapeHtml(loc.org)}
           </p>
           <div style="margin-top: 0.5rem; display: inline-block; background-color: ${isOngoing ? '#fef3c7' : '#e0e7ff'}; color: ${isOngoing ? '#d97706' : '#4f46e5'}; padding: 0.2rem 0.5rem; border-radius: 4px; font-size: 0.85rem; font-weight: bold; font-family: Cambria, Georgia, serif;">
-            Units: ${loc.units}
+            Units: ${escapeHtml(loc.units)}
           </div>
         </div>
       `;
@@ -270,8 +292,8 @@ const InstallationsMap = () => {
       </div>
       
       {!mapLoaded && (
-        <div className="installations-map-canvas" style={{ width: '100%', borderRadius: '8px', border: '1px solid var(--border-color)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-secondary)' }}>
-          Loading Map Data...
+        <div className="installations-map-canvas" style={{ width: '100%', borderRadius: '8px', border: '1px solid var(--border-color)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: mapError ? '#ef4444' : 'var(--text-secondary)' }}>
+          {mapError ? 'Map unavailable offline or blocked by network.' : 'Loading Map Data...'}
         </div>
       )}
       

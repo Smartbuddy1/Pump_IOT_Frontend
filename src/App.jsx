@@ -4,7 +4,6 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import Layout from './components/Layout';
 import { ToastContainer, toast } from 'react-toastify';
 import 'react-toastify/dist/ReactToastify.css';
-import ErrorBoundary from './components/ErrorBoundary';
 import { useSocket } from './hooks/useSocket';
 
 // Enterprise Code-Splitting (Lazy Loading pages on demand)
@@ -18,7 +17,6 @@ const Readings = lazy(() => import('./pages/Readings'));
 const Alerts = lazy(() => import('./pages/Alerts'));
 const Reports = lazy(() => import('./pages/Reports'));
 const Analysis = lazy(() => import('./pages/Analysis'));
-const Diagnosis = lazy(() => import('./pages/Diagnosis'));
 const PublicFeedback = lazy(() => import('./pages/PublicFeedback'));
 const FeedbackLogs = lazy(() => import('./pages/FeedbackLogs'));
 const LegalPolicy = lazy(() => import('./pages/LegalPolicy'));
@@ -62,7 +60,7 @@ const LoadingFallback = () => (
 const ProtectedRoute = ({ children }) => {
   const { user, loading } = useAuth();
   const location = useLocation();
-  
+
   if (loading) {
     return (
       <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: 'var(--bg-color)', color: 'var(--text-primary)', fontSize: '1.1rem', fontWeight: '600' }}>
@@ -76,7 +74,15 @@ const ProtectedRoute = ({ children }) => {
       : undefined;
     return <Navigate to="/login" state={returnTo ? { from: returnTo } : undefined} replace />;
   }
-  
+
+  return children;
+};
+
+const RoleRoute = ({ allowedRoles, children }) => {
+  const { user } = useAuth();
+  if (!user || !allowedRoles.includes(user.role)) {
+    return <Navigate to="/dashboard" replace />;
+  }
   return children;
 };
 
@@ -85,7 +91,10 @@ function AppContent() {
 
   useEffect(() => {
     const handleNewAlert = (data) => {
-      toast.error(`ALERT [${data.machineId}]: ${data.alertMessage}`, {
+      if (!data) return;
+      const mId = data.machineId || data.machineName || 'Device';
+      const msg = data.alertMessage || data.message || data.issue || 'Alert triggered';
+      toast.error(`ALERT [${mId}]: ${msg}`, {
         position: "top-right",
         autoClose: 5000,
         hideProgressBar: false,
@@ -96,7 +105,7 @@ function AppContent() {
     };
 
     socket.on('new_alert', handleNewAlert);
-    
+
     return () => {
       socket.off('new_alert', handleNewAlert);
     };
@@ -105,60 +114,57 @@ function AppContent() {
   return (
     <>
 
-        <Router basename={import.meta.env.BASE_URL}>
-          <ScrollToTop />
-          <ToastContainer position="top-right" autoClose={3000} />
-          <Suspense fallback={<LoadingFallback />}>
-            <Routes>
-              {/* Public Routes */}
-              <Route path="/login" element={<Login />} />
-              <Route path="/feedback" element={<PublicFeedback />} />
-              <Route path="/feedback/:machineId" element={<PublicFeedback />} />
-              <Route path="/terms-conditions" element={<LegalPolicy />} />
-              <Route path="/privacy-policy" element={<LegalPolicy />} />
-              <Route path="/refund-policy" element={<LegalPolicy />} />
-              <Route path="/contact-us" element={<LegalPolicy />} />
-              
-              {/* Protected Layout Routes */}
-              <Route path="/" element={<ProtectedRoute><Layout /></ProtectedRoute>}>
-                {/* Redirect / to /dashboard */}
-                <Route index element={<Navigate to="/dashboard" replace />} />
-                <Route path="dashboard" element={<Dashboard />} />
-                <Route path="readings" element={<Readings />} />
-                <Route path="omc-dashboard" element={<OMCDashboard />} />
-                <Route path="omc" element={<CreateOMC />} />
-                <Route path="create-omc" element={<CreateOMC />} />
-                <Route path="ro" element={<CreateRO />} />
-                <Route path="create-ro" element={<CreateRO />} />
-                <Route path="machine" element={<Machines />} />
-                <Route path="machines" element={<Machines />} />
-                <Route path="alerts" element={<Alerts />} />
-                <Route path="reports" element={<Reports />} />
-                <Route path="analysis" element={<Analysis />} />
-                <Route path="diagnosis" element={<Diagnosis />} />
-                <Route path="feedbacks" element={<FeedbackLogs />} />
-                <Route path="feedback-logs" element={<FeedbackLogs />} />
-                <Route path="scan" element={<ScanMachine />} />
-                <Route path="machine-scan" element={<ScanMachine />} />
-                <Route path="generate-manual" element={<GenerateManual />} />
-              </Route>
-              
-              {/* Fallback - unauthenticated users go to login */}
-              <Route path="*" element={<Navigate to="/login" replace />} />
-            </Routes>
-          </Suspense>
-        </Router>
+      <Router basename={import.meta.env.BASE_URL}>
+        <ScrollToTop />
+        <ToastContainer position="top-right" autoClose={3000} />
+        <Suspense fallback={<LoadingFallback />}>
+          <Routes>
+            {/* Public Routes */}
+            <Route path="/login" element={<Login />} />
+            <Route path="/feedback" element={<PublicFeedback />} />
+            <Route path="/feedback/:machineId" element={<PublicFeedback />} />
+            <Route path="/terms-conditions" element={<LegalPolicy />} />
+            <Route path="/privacy-policy" element={<LegalPolicy />} />
+            <Route path="/refund-policy" element={<LegalPolicy />} />
+            <Route path="/contact-us" element={<LegalPolicy />} />
+
+            {/* Protected Layout Routes */}
+            <Route path="/" element={<ProtectedRoute><Layout /></ProtectedRoute>}>
+              {/* Redirect / to /dashboard */}
+              <Route index element={<Navigate to="/dashboard" replace />} />
+              <Route path="dashboard" element={<Dashboard />} />
+              <Route path="readings" element={<Readings />} />
+              <Route path="omc-dashboard" element={<RoleRoute allowedRoles={['Super Admin', 'OMC Admin']}><OMCDashboard /></RoleRoute>} />
+              <Route path="omc" element={<RoleRoute allowedRoles={['Super Admin']}><CreateOMC /></RoleRoute>} />
+              <Route path="create-omc" element={<RoleRoute allowedRoles={['Super Admin']}><CreateOMC /></RoleRoute>} />
+              <Route path="ro" element={<RoleRoute allowedRoles={['Super Admin', 'OMC Admin']}><CreateRO /></RoleRoute>} />
+              <Route path="create-ro" element={<RoleRoute allowedRoles={['Super Admin', 'OMC Admin']}><CreateRO /></RoleRoute>} />
+              <Route path="machine" element={<Machines />} />
+              <Route path="machines" element={<Machines />} />
+              <Route path="alerts" element={<Alerts />} />
+              <Route path="reports" element={<Reports />} />
+              <Route path="analysis" element={<Analysis />} />
+              <Route path="feedbacks" element={<FeedbackLogs />} />
+              <Route path="feedback-logs" element={<FeedbackLogs />} />
+              <Route path="scan" element={<RoleRoute allowedRoles={['RO Manager']}><ScanMachine /></RoleRoute>} />
+              <Route path="machine-scan" element={<RoleRoute allowedRoles={['RO Manager']}><ScanMachine /></RoleRoute>} />
+              <Route path="generate-manual" element={<RoleRoute allowedRoles={['Super Admin']}><GenerateManual /></RoleRoute>} />
+            </Route>
+
+            {/* Fallback - unauthenticated users go to login */}
+            <Route path="*" element={<Navigate to="/login" replace />} />
+          </Routes>
+        </Suspense>
+      </Router>
     </>
   );
 }
 
 function App() {
   return (
-    <ErrorBoundary>
-      <AuthProvider>
-        <AppContent />
-      </AuthProvider>
-    </ErrorBoundary>
+    <AuthProvider>
+      <AppContent />
+    </AuthProvider>
   );
 }
 

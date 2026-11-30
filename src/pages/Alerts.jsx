@@ -28,19 +28,14 @@ import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../hooks/useSocket';
 import { getConsolidatedAlerts } from '../utils/alertUtils';
 import { matchesMachineQuery } from '../utils/machineSearchUtils';
+import { isSuperAdminUser, isOmcAdminUser, isRoLevelUser, getGeneratedByLabel } from '../utils/roleUtils';
 
 const Alerts = () => {
   const { user } = useAuth();
   const { socket } = useSocket();
-  const isSuperAdmin = user?.role === 'Super Admin';
-  const isOmcAdmin = user?.role === 'OMC Admin' || String(user?.role || '').toLowerCase().includes('omc');
-  const isRoUser = !isOmcAdmin && !isSuperAdmin && (
-    user?.role === 'RO Manager' ||
-    user?.role === 'RO User' ||
-    String(user?.role || '').toLowerCase().includes('ro') ||
-    String(user?.role || '').toLowerCase().includes('iocl') ||
-    String(user?.name || '').toLowerCase().includes('iocl')
-  );
+  const isSuperAdmin = isSuperAdminUser(user);
+  const isOmcAdmin = isOmcAdminUser(user);
+  const isRoUser = isRoLevelUser(user);
   const userOmcId = user?.omcId || user?.omc_id;
 
   const [alerts, setAlerts] = useState([]);
@@ -59,7 +54,7 @@ const Alerts = () => {
 
   const matchedUserRo = allRos.find(r => String(r.id) === String(user?.roId || user?.ro_id));
   const currentRoName = isRoUser
-    ? (matchedUserRo?.name || alerts[0]?.roName || alerts[0]?.ro || user?.roName || 'Sanjivani petroleum')
+    ? (matchedUserRo?.name || alerts[0]?.roName || alerts[0]?.ro || user?.roName || 'Retail Outlet')
     : null;
 
   useEffect(() => {
@@ -116,7 +111,8 @@ const Alerts = () => {
 
   useEffect(() => {
     fetchAlerts();
-    const interval = setInterval(fetchAlerts, 10000);
+    // Safety fallback poll every 60 seconds (real-time alerts arrive over Socket.IO)
+    const interval = setInterval(fetchAlerts, 60000);
 
     const params = new URLSearchParams(window.location.search);
     const filterParam = params.get('filter') || params.get('severity') || params.get('type') || params.get('level');
@@ -276,7 +272,7 @@ const Alerts = () => {
     ...alerts.map(a => a.ro || a.roName).filter(Boolean)
   ])).filter(name => {
     const clean = String(name).toLowerCase().trim();
-    return clean && clean !== 'unassigned' && clean !== 'hwejjk' && clean !== 'iocl';
+    return clean && clean !== 'unassigned';
   });
 
   const uniqueMachines = Array.from(new Set([
@@ -334,7 +330,7 @@ const Alerts = () => {
         const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
         const dayFormatted = String(d).padStart(2, '0');
         const formattedDate = `${dayFormatted} ${monthNames[m]} ${y}`;
-        const cleanTime = (time && time !== '--' && !time.includes('/')) ? time : '10:30 AM';
+        const cleanTime = (time && time !== '--' && !time.includes('/')) ? time : '';
 
         return {
           formatted: formattedDate,
@@ -345,7 +341,7 @@ const Alerts = () => {
 
     return {
       formatted: dateVal || 'N/A',
-      sub: timeVal || '10:30 AM'
+      sub: timeVal && timeVal !== '--' ? timeVal : ''
     };
   };
 
@@ -356,12 +352,23 @@ const Alerts = () => {
       return;
     }
 
-    const columns = ['MACHINE ID', 'DATE & TIME', 'RO NAME', 'STATUS', 'SEVERITY', 'SENSOR ALERT'];
+    const columns = isRoUser
+      ? ['MACHINE ID', 'DATE & TIME', 'STATUS', 'SEVERITY', 'SENSOR ALERT']
+      : ['MACHINE ID', 'DATE & TIME', 'RO NAME', 'STATUS', 'SEVERITY', 'SENSOR ALERT'];
     const rows = filteredAlerts.map(alert => {
       const dateInfo = formatDateDisplay(alert.rawDate || alert.date || alert.time, alert.rawTime || alert.time);
       const displayMac = (!isNaN(Number(alert.machineId))
         ? (allMachines.find(m => String(m.id) === String(alert.machineId) || String(m.db_id) === String(alert.machineId))?.name || alert.machineName || alert.machineId)
         : (alert.machineName || alert.machineId));
+      if (isRoUser) {
+        return [
+          displayMac || 'Machine',
+          `${dateInfo.formatted} (${dateInfo.sub})`,
+          alert.status === 'Resolved' ? 'Resolved' : 'Active',
+          alert.severity || 'Low',
+          alert.issue || alert.message || 'Telemetry Alert'
+        ];
+      }
       return [
         displayMac || 'Machine',
         `${dateInfo.formatted} (${dateInfo.sub})`,
@@ -380,7 +387,7 @@ const Alerts = () => {
         machineName: machineFilter !== 'All' ? machineFilter : 'All Machines',
         roName: isRoUser ? currentRoName : (roFilter !== 'All' ? roFilter : undefined),
         dateRange: `Tab: ${activeTab === 'Logs' ? 'All Alert Logs' : 'Active Live Alerts'} | Status: ${statusFilter}`,
-        generatedBy: user?.name ? `${user.name} (${user.role})` : 'SuperAdmin (9284188705)'
+        generatedBy: getGeneratedByLabel(user)
       }
     );
   };
@@ -649,7 +656,7 @@ const Alerts = () => {
             type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Search alerts by Machine ID, RO Name, Sensor, or Severity..."
+            placeholder={isRoUser ? "Search alerts by Machine ID, Sensor, or Severity..." : "Search alerts by Machine ID, RO Name, Sensor, or Severity..."}
             autoComplete="off"
             style={{
               width: '100%',
@@ -703,9 +710,9 @@ const Alerts = () => {
         </select>
 
         {/* RO Filter */}
-        {isRoUser ? (
+        {!isRoUser && uniqueRos.length > 0 && (
           <select
-            value={currentRoName || roFilter}
+            value={roFilter}
             onChange={(e) => setRoFilter(e.target.value)}
             style={{
               padding: '0.85rem 1.25rem',
@@ -714,40 +721,17 @@ const Alerts = () => {
               backgroundColor: 'var(--surface-bg)',
               color: 'var(--text-primary)',
               outline: 'none',
-              cursor: 'default',
-              minWidth: '160px',
+              cursor: 'pointer',
+              minWidth: '150px',
               fontSize: '0.9rem',
-              fontWeight: '600'
+              fontWeight: '500'
             }}
           >
-            <option value={currentRoName || 'Sanjivani petroleum'}>
-              {currentRoName || 'Sanjivani petroleum'}
-            </option>
+            <option value="All">All ROs</option>
+            {uniqueRos.map(rName => (
+              <option key={rName} value={rName}>{rName}</option>
+            ))}
           </select>
-        ) : (
-          uniqueRos.length > 0 && (
-            <select
-              value={roFilter}
-              onChange={(e) => setRoFilter(e.target.value)}
-              style={{
-                padding: '0.85rem 1.25rem',
-                borderRadius: '0.5rem',
-                border: '1px solid var(--border-color)',
-                backgroundColor: 'var(--surface-bg)',
-                color: 'var(--text-primary)',
-                outline: 'none',
-                cursor: 'pointer',
-                minWidth: '150px',
-                fontSize: '0.9rem',
-                fontWeight: '500'
-              }}
-            >
-              <option value="All">All ROs</option>
-              {uniqueRos.map(rName => (
-                <option key={rName} value={rName}>{rName}</option>
-              ))}
-            </select>
-          )
         )}
 
         {/* Machine Filter */}
@@ -782,7 +766,9 @@ const Alerts = () => {
             <tr style={{ borderBottom: '1px solid var(--border-color)', fontSize: '0.75rem', color: 'var(--text-secondary)', textTransform: 'uppercase', backgroundColor: 'rgba(0,0,0,0.02)' }}>
               <th style={{ padding: '1.25rem 1.5rem', fontWeight: '700' }}>MACHINE ID</th>
               <th style={{ padding: '1.25rem 1.5rem', fontWeight: '700' }}>DATE & TIME</th>
-              <th style={{ padding: '1.25rem 1.5rem', fontWeight: '700' }}>RO NAME</th>
+              {!isRoUser && (
+                <th style={{ padding: '1.25rem 1.5rem', fontWeight: '700' }}>RO NAME</th>
+              )}
               <th style={{ padding: '1.25rem 1.5rem', fontWeight: '700', textAlign: 'center' }}>STATUS</th>
               <th style={{ padding: '1.25rem 1.5rem', fontWeight: '700', textAlign: 'center' }}>SEVERITY</th>
               <th style={{ padding: '1.25rem 1.5rem', fontWeight: '700' }}>SENSOR ALERT</th>
@@ -818,7 +804,9 @@ const Alerts = () => {
                       </span>
                     </div>
                   </td>
-                  <td style={{ padding: '1.25rem 1.5rem', color: 'var(--text-primary)', fontWeight: '600' }}>{alert.ro}</td>
+                  {!isRoUser && (
+                    <td style={{ padding: '1.25rem 1.5rem', color: 'var(--text-primary)', fontWeight: '600' }}>{alert.ro}</td>
+                  )}
                   <td style={{ padding: '1.25rem 1.5rem', textAlign: 'center' }}>
                     {isResolved ? (
                       <span style={{
@@ -878,7 +866,7 @@ const Alerts = () => {
               );
             }) : (
               <tr>
-                <td colSpan="6" style={{ padding: '3rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
+                <td colSpan={isRoUser ? 5 : 6} style={{ padding: '3rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
                   {activeFilter === 'Neutral'
                     ? 'No Alerts — Neutral operating range is normal & safe (Alerts trigger only for Low and Danger).'
                     : (searchTerm ? `No Alerts found matching "${searchTerm}"` : (activeTab === 'Logs' ? 'No alert logs recorded yet' : 'No active alerts found'))}
@@ -899,7 +887,9 @@ const Alerts = () => {
                 <tr key={`print-alert-${idx}`} style={{ borderBottom: '1px solid #cbd5e1' }}>
                   <td style={{ padding: '8px 12px', fontWeight: 'bold', color: '#1e293b', fontSize: '9pt' }}>{displayMac}</td>
                   <td style={{ padding: '8px 12px', color: '#334155', fontSize: '9pt' }}>{dateInfo.formatted} ({dateInfo.sub})</td>
-                  <td style={{ padding: '8px 12px', color: '#334155', fontSize: '9pt' }}>{alert.ro}</td>
+                  {!isRoUser && (
+                    <td style={{ padding: '8px 12px', color: '#334155', fontSize: '9pt' }}>{alert.ro}</td>
+                  )}
                   <td style={{ padding: '8px 12px', color: isResolved ? '#059669' : '#e11d48', fontWeight: 'bold', fontSize: '9pt', textAlign: 'center' }}>{isResolved ? 'Resolved' : 'Active'}</td>
                   <td style={{ padding: '8px 12px', color: (alert.severity === 'Danger' || alert.severity === 'Critical' || alert.severity === 'High') ? '#e11d48' : '#2563eb', fontWeight: 'bold', fontSize: '9pt', textAlign: 'center' }}>{alert.severity || 'Low'}</td>
                   <td style={{ padding: '8px 12px', color: '#1e293b', fontSize: '9pt' }}>{alert.issue}</td>

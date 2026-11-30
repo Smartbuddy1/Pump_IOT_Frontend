@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   MapPin, Cpu, Bell, TrendingUp, ArrowRight, Users, Droplets, Thermometer, Wind, AlertTriangle, CheckCircle, MessageSquare, Flame
 } from 'lucide-react';
@@ -20,10 +20,12 @@ const IOCLDashboard = () => {
   const [rosCount, setRosCount] = useState(0);
   const [machinesCount, setMachinesCount] = useState(0);
   const [machinesList, setMachinesList] = useState([]);
+  const machinesListRef = useRef(machinesList);
+  useEffect(() => {
+    machinesListRef.current = machinesList;
+  }, [machinesList]);
   const [allRos, setAllRos] = useState([]);
   const [allOmcs, setAllOmcs] = useState([]);
-  const [activeMachinesCount, setActiveMachinesCount] = useState(0);
-  const [inactiveMachinesCount, setInactiveMachinesCount] = useState(0);
   const [recentAlerts, setRecentAlerts] = useState([]);
   const [liveTodayUsers, setLiveTodayUsers] = useState(0);
   const [todayFeedbacksCount, setTodayFeedbacksCount] = useState(0);
@@ -55,16 +57,23 @@ const IOCLDashboard = () => {
               return !isNaN(dt.getTime()) && dt.toDateString() === todayDateStr;
             }).length
           : 0;
-        setTodayFeedbacksCount(todayFbCount);
+        setTodayFeedbacksCount(statsData.todayFeedbacks !== undefined ? statsData.todayFeedbacks : todayFbCount);
 
         setLiveTodayUsers(statsData.todayUsers ?? 0);
         if (statsData.dailyFootfall && statsData.dailyFootfall.length > 0) {
           setDailyFootfallData(statsData.dailyFootfall);
         }
         const savedMachines = rawMachines.map(m => {
-          const rawWater = String(m.live_water ?? m.liveWater ?? 'Normal').replace('%', '').trim().toLowerCase();
-          const numWater = parseInt(rawWater, 10);
-          const isWaterLow = rawWater === 'low' || (!isNaN(numWater) && numWater <= 20);
+          const rawWaterSource = m.live_water ?? m.liveWater;
+          const rawWater = String(rawWaterSource ?? '').replace('%', '').trim().toLowerCase();
+          const hasWater = rawWater !== '';
+          const numWater = hasWater ? parseFloat(rawWater) : NaN;
+          const isWaterLow = hasWater && (rawWater === '0' || rawWater.includes('low') || rawWater.includes('empty') || (rawWater !== '1' && rawWater !== 'normal' && !isNaN(numWater) && numWater <= 20));
+          const waterDisplay = !hasWater ? '—' : (isWaterLow ? 'Low' : 'Normal');
+          const parentRo = savedROs.find(r => String(r.id) === String(m.ro_id || m.roId));
+          const parentOmc = parentRo ? savedOMCs.find(o => String(o.id) === String(parentRo.omc_id || parentRo.omcId)) : null;
+          const roInactive = (parentRo && String(parentRo.status || '').toLowerCase() === 'inactive') || String(m.ro_status || '').toLowerCase() === 'inactive';
+          const omcInactive = (parentOmc && String(parentOmc.status || '').toLowerCase() === 'inactive') || String(m.omc_status || '').toLowerCase() === 'inactive';
           return {
             ...m,
             db_id: m.id || m.db_id,
@@ -72,11 +81,13 @@ const IOCLDashboard = () => {
             name: m.name || `Machine ${m.id}`,
             ro_id: m.ro_id || m.roId,
             roId: m.ro_id || m.roId,
+            ro_status: parentRo?.status || m.ro_status,
+            omc_status: parentOmc?.status || m.omc_status,
             type: m.type || 'Dispenser',
-            status: (savedROs.find(r => String(r.id) === String(m.ro_id || m.roId))?.status?.toLowerCase() === 'inactive') ? 'Inactive' : (m.status || 'Inactive'),
+            status: (roInactive || omcInactive) ? 'Inactive' : (m.status || 'Inactive'),
             isWaterLow,
             liveTemp: m.live_temp ?? m.liveTemp ?? '--',
-            liveWater: isWaterLow ? 'Low' : 'Normal',
+            liveWater: waterDisplay,
             liveHumidity: m.live_humidity ?? m.liveHumidity ?? '--',
             liveOdour: m.live_odour ?? m.liveOdour ?? '--'
           };
@@ -91,16 +102,6 @@ const IOCLDashboard = () => {
         setMachinesList(savedMachines);
         setAllRos(savedROs);
         setAllOmcs(savedOMCs);
-
-        const activeCount = myMachines.filter(m => {
-          const parentRo = savedROs.find(r => String(r.id) === String(m.ro_id || m.roId));
-          const isRoInactive = parentRo && String(parentRo.status || '').toLowerCase() === 'inactive';
-          if (isRoInactive) return false;
-          const s = String(m.status || '').trim().toUpperCase();
-          return s === 'ACTIVE' || s === 'ONLINE' || s === 'RUNNING' || s === 'OPERATIONAL';
-        }).length;
-        setActiveMachinesCount(activeCount);
-        setInactiveMachinesCount(myMachines.length - activeCount);
 
         const rawAlerts = Array.isArray(alertsRes.data?.data)
           ? alertsRes.data.data
@@ -136,17 +137,32 @@ const IOCLDashboard = () => {
       setMachinesList(prev => (Array.isArray(prev) ? prev : []).map(m => {
         const mName = String(m.name || m.id || '').toLowerCase().trim();
         const targetId = String(data.machineId || '').toLowerCase().trim();
-        if (mName === targetId || mName.replace(/o/g, '0') === targetId.replace(/o/g, '0')) {
+        if (mName === targetId) {
+          const nextTemp = data.temperature ?? m.live_temp;
+          const nextHum = data.humidity ?? m.live_humidity;
+          const nextOdour = data.odour ?? m.live_odour;
+          const nextWaterRaw = data.water ?? m.live_water;
+          const nextWaterStr = String(nextWaterRaw ?? '').replace('%', '').trim().toLowerCase();
+          const hasW = nextWaterStr !== '';
+          const numW = hasW ? parseFloat(nextWaterStr) : NaN;
+          const isWLow = hasW && (nextWaterStr === '0' || nextWaterStr.includes('low') || nextWaterStr.includes('empty') || (nextWaterStr !== '1' && nextWaterStr !== 'normal' && !isNaN(numW) && numW <= 20));
+          const roInactive = String(m.ro_status || '').toLowerCase() === 'inactive';
+          const omcInactive = String(m.omc_status || '').toLowerCase() === 'inactive';
           return {
             ...m,
-            live_temp: data.temperature || m.live_temp,
-            live_water: data.water || m.live_water,
-            live_humidity: data.humidity || m.live_humidity,
-            live_odour: data.odour || m.live_odour,
-            live_nh3: data.nh3 || m.live_nh3,
-            live_h2s: data.h2s || m.live_h2s,
+            live_temp: nextTemp,
+            liveTemp: nextTemp ?? '--',
+            live_water: nextWaterRaw,
+            liveWater: !hasW ? '—' : (isWLow ? 'Low' : 'Normal'),
+            isWaterLow: isWLow,
+            live_humidity: nextHum,
+            liveHumidity: nextHum ?? '--',
+            live_odour: nextOdour,
+            liveOdour: nextOdour ?? '--',
+            live_nh3: data.nh3 ?? m.live_nh3,
+            live_h2s: data.h2s ?? m.live_h2s,
             live_smoke: data.smoke ?? m.live_smoke,
-            status: 'Running'
+            status: (roInactive || omcInactive) ? 'Inactive' : 'Active'
           };
         }
         return m;
@@ -162,6 +178,22 @@ const IOCLDashboard = () => {
     };
 
     const handleFootfallUpdate = (data) => {
+      if (!data) return;
+      // Filter out events that do not belong to this RO
+      const myRoId = user?.roId || user?.ro_id;
+      if (myRoId && data.roId && String(data.roId) !== String(myRoId)) {
+        return;
+      }
+      const list = machinesListRef.current || [];
+      if (list.length === 0) return;
+      const target = String(data.machineId || data.machineName || data.machine_id || '').toLowerCase().trim();
+      if (!target) return;
+      const matches = list.some(m => {
+        const mName = String(m.name || m.id || '').toLowerCase().trim();
+        return mName === target;
+      });
+      if (!matches) return;
+
       if (data?.todayUsers !== undefined) {
         setLiveTodayUsers(data.todayUsers);
       } else {
@@ -173,6 +205,8 @@ const IOCLDashboard = () => {
     if (socket) {
       socket.on('live_data_update', handleLiveTelemetry);
       socket.on('new_alert', debouncedFetchData);
+      socket.on('alert_resolved', debouncedFetchData);
+      socket.on('machine_status_update', debouncedFetchData);
       socket.on('new_feedback', debouncedFetchData);
       socket.on('footfall_update', handleFootfallUpdate);
       socket.on('person_in', handleFootfallUpdate);
@@ -187,6 +221,8 @@ const IOCLDashboard = () => {
       if (socket) {
         socket.off('live_data_update', handleLiveTelemetry);
         socket.off('new_alert', debouncedFetchData);
+        socket.off('alert_resolved', debouncedFetchData);
+        socket.off('machine_status_update', debouncedFetchData);
         socket.off('new_feedback', debouncedFetchData);
         socket.off('footfall_update', handleFootfallUpdate);
         socket.off('person_in', handleFootfallUpdate);
@@ -242,18 +278,27 @@ const IOCLDashboard = () => {
     { title: 'Today Feedbacks', value: todayFeedbacksCount.toString(), icon: MessageSquare, color: '#10b981', badgeText: `${todayFeedbacksCount} Received`, badgeColor: '#10b981', badgeBg: 'rgba(16,185,129,0.15)', link: '/feedbacks' },
   ];
 
-  const offlineCount = inactiveMachinesCount;
-  // Calculate machines currently having low water level (<= 20% or 'low') among active machines
+  const activeMachinesCount = machinesList.filter(m => {
+    const parentRo = (allRos || []).find(r => String(r.id) === String(m.ro_id || m.roId));
+    const isRoInactive = (parentRo && String(parentRo.status || '').toLowerCase() === 'inactive') || String(m.ro_status || '').toLowerCase() === 'inactive';
+    const isOmcInactive = String(m.omc_status || '').toLowerCase() === 'inactive';
+    if (isRoInactive || isOmcInactive) return false;
+    const s = String(m.status || '').trim().toUpperCase();
+    return s === 'ACTIVE' || s === 'ONLINE' || s === 'RUNNING' || s === 'OPERATIONAL';
+  }).length;
+  const offlineCount = Math.max(0, machinesList.length - activeMachinesCount);
+  // Calculate machines currently having low water level (<= 20%, 'low', 'empty', or '0') among active machines
   const activeWaterAlertCount = machinesList.filter(m => {
     const parentRo = (allRos || []).find(r => String(r.id) === String(m.ro_id || m.roId));
-    const isRoInactive = parentRo && String(parentRo.status || '').toLowerCase() === 'inactive';
-    if (isRoInactive) return false;
+    const isRoInactive = (parentRo && String(parentRo.status || '').toLowerCase() === 'inactive') || String(m.ro_status || '').toLowerCase() === 'inactive';
+    const isOmcInactive = String(m.omc_status || '').toLowerCase() === 'inactive';
+    if (isRoInactive || isOmcInactive) return false;
     const s = String(m.status || '').trim().toUpperCase();
     const isActive = s === 'ACTIVE' || s === 'ONLINE' || s === 'RUNNING' || s === 'OPERATIONAL';
     if (!isActive) return false;
-    const cleanW = String(m.live_water || m.liveWater || '').replace('%', '').trim().toLowerCase();
-    const numW = parseInt(cleanW, 10);
-    return cleanW === 'low' || (!isNaN(numW) && numW <= 20);
+    const cleanW = String(m.live_water ?? m.liveWater ?? '').replace('%', '').trim().toLowerCase();
+    const numW = cleanW === '' ? NaN : parseInt(cleanW, 10);
+    return cleanW === '0' || cleanW === 'low' || cleanW === 'empty' || (cleanW !== '1' && cleanW !== 'normal' && !isNaN(numW) && numW <= 20);
   }).length;
 
   // Active machines operating normally with sufficient water
@@ -460,6 +505,7 @@ const IOCLDashboard = () => {
         alerts={recentAlerts}
         maxDisplay={10}
         title="Top Rated Clean Machines"
+        showRo={false}
       />
 
       {/* Recent Alerts Section */}
@@ -507,7 +553,6 @@ const IOCLDashboard = () => {
               <thead>
                 <tr style={{ borderBottom: '1px solid var(--border-color)', color: 'var(--text-secondary)' }}>
                   <th style={{ padding: '0.75rem 1rem', fontWeight: '600' }}>Machine</th>
-                  <th style={{ padding: '0.75rem 1rem', fontWeight: '600' }}>RO Name</th>
                   <th style={{ padding: '0.75rem 1rem', fontWeight: '600' }}>Type</th>
                   <th style={{ padding: '0.75rem 1rem', fontWeight: '600' }}>Severity</th>
                   <th style={{ padding: '0.75rem 1rem', fontWeight: '600' }}>Message / Issue</th>
@@ -519,11 +564,15 @@ const IOCLDashboard = () => {
                 {recentAlerts.slice(0, 5).map((alert, idx) => {
                   const isWater = alert.type === 'Water';
                   const isTemp = alert.type === 'Temperature';
+                  const isHumidity = alert.type === 'Humidity';
                   const isOdour = alert.type === 'Odour';
+                  const isGas = alert.type === 'NH3' || alert.type === 'H2S';
                   const isSmoke = alert.type === 'Smoke';
                   const typeIcon = isWater ? <Droplets size={16} color="#3b82f6" /> :
+                                   isHumidity ? <Droplets size={16} color="#0ea5e9" /> :
                                    isTemp ? <Thermometer size={16} color="#f97316" /> :
                                    isOdour ? <Wind size={16} color="#8b5cf6" /> :
+                                   isGas ? <Wind size={16} color="#eab308" /> :
                                    isSmoke ? <Flame size={16} color="#ef4444" /> :
                                    <AlertTriangle size={16} color="#ef4444" />;
 
@@ -548,9 +597,6 @@ const IOCLDashboard = () => {
                         <span style={{ padding: '0.25rem 0.6rem', borderRadius: '6px', background: 'rgba(59, 130, 246, 0.1)', color: '#3b82f6', fontSize: '0.8rem', fontWeight: '700' }}>
                           {alert.machineName || alert.machineId || 'Machine'}
                         </span>
-                      </td>
-                      <td style={{ padding: '1rem', color: 'var(--text-primary)', fontWeight: '600' }}>
-                        {alert.roName || 'RO Location'}
                       </td>
                       <td style={{ padding: '1rem' }}>
                         <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontWeight: '500' }}>

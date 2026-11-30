@@ -1,14 +1,15 @@
+import { toast } from 'react-toastify';
 import React, { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import api from '../services/api';
-import { 
-  FileSpreadsheet, 
-  Filter, 
-  Users, 
-  Sparkles, 
+import {
+  FileSpreadsheet,
+  Filter,
+  Users,
+  Sparkles,
   Activity,
-  Download, 
+  Download,
   Search,
   X,
   Fuel,
@@ -25,10 +26,6 @@ import {
   ChevronUp,
   Zap,
   Gauge,
-  Sun,
-  Moon,
-  Sunrise,
-  Sunset,
   ShieldCheck,
   Eye,
   Radio,
@@ -40,21 +37,22 @@ import PrintHeader from '../components/PrintHeader';
 import PrintFooter from '../components/PrintFooter';
 import { matchesMachineQuery } from '../utils/machineSearchUtils';
 import { getConsolidatedAlerts } from '../utils/alertUtils';
+import {
+  isSuperAdminUser,
+  isOmcAdminUser,
+  isRoLevelUser,
+  resolveAssignedOmc,
+  getGeneratedByLabel,
+} from '../utils/roleUtils';
 
 const Reports = () => {
   const { user } = useAuth();
-  const isSuperAdmin = user?.role === 'Super Admin';
-  const isOmcAdmin = user?.role === 'OMC Admin' || String(user?.role || '').toLowerCase().includes('omc');
-  const isRoUser = !isOmcAdmin && !isSuperAdmin && (
-                   user?.role === 'RO Manager' || 
-                   user?.role === 'RO User' ||
-                   String(user?.role || '').toLowerCase().includes('ro') || 
-                   String(user?.role || '').toLowerCase().includes('iocl') || 
-                   String(user?.name || '').toLowerCase().includes('iocl')
-  );
+  const isSuperAdmin = isSuperAdminUser(user);
+  const isOmcAdmin = isOmcAdminUser(user);
+  const isRoUser = isRoLevelUser(user);
   const canFilterOmc = isSuperAdmin;
   const userOmcId = user?.omcId || user?.omc_id;
-  
+
   // Safe local date helpers avoiding timezone shifts
   const formatDateToYMD = (d) => {
     const year = d.getFullYear();
@@ -76,12 +74,14 @@ const Reports = () => {
   const urlTo = searchParams.get('to');
 
   const [activeTab, setActiveTab] = useState(
-    urlTab === 'Hygiene & Alerts Report' 
-      ? 'Hygiene & Alerts Report' 
+    urlTab === 'Hygiene & Alerts Report'
+      ? 'Hygiene & Alerts Report'
       : (urlTab === 'Sensor Telemetry Logs' ? 'Sensor Telemetry Logs' : 'Usage Analytics')
   );
-  // Default to 'Financial Year' as requested
-  const [filterType, setFilterType] = useState('Financial Year');
+  // Default to 'Financial Year' unless deep-linked with ?range=7days or ?from/&to=
+  const [filterType, setFilterType] = useState(
+    (urlRange === '7days' || urlFrom || urlTo) ? 'Date Range' : 'Financial Year'
+  );
   const [financialYear, setFinancialYear] = useState('Current FY (2026-27)');
   const [fromDate, setFromDate] = useState(urlFrom || getPastDateFormatted(6));
   const [toDate, setToDate] = useState(urlTo || getTodayFormatted());
@@ -89,12 +89,14 @@ const Reports = () => {
   // Listen to searchParams changes when redirected from dashboards
   useEffect(() => {
     if (urlTab) setActiveTab(urlTab);
-    if (urlFrom) setFromDate(urlFrom);
-    if (urlTo) setToDate(urlTo);
     if (urlRange === '7days') {
       setFilterType('Date Range');
       setFromDate(getPastDateFormatted(6));
       setToDate(getTodayFormatted());
+    } else if (urlFrom || urlTo) {
+      setFilterType('Date Range');
+      if (urlFrom) setFromDate(urlFrom);
+      if (urlTo) setToDate(urlTo);
     } else if (!urlRange) {
       setFilterType('Financial Year');
     }
@@ -110,68 +112,16 @@ const Reports = () => {
 
   // Real-Time Socket.IO telemetry listener for full-day live updates
   useEffect(() => {
+    let timer;
     const handleLiveTelemetry = (data) => {
-      if (!data || !data.machineId) return;
-
-      const incomingMachId = String(data.machineId || '').trim();
-      const todayYMD = getTodayFormatted();
+      if (!data?.machineId) return;
       setLastLivePacketTime(new Date());
-
-      setReportData(prevData => {
-        if (!Array.isArray(prevData) || prevData.length === 0) return prevData;
-
-        const todayDateFormatted = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
-        // Check if row for this machine today exists
-        const rowIndex = prevData.findIndex(r => 
-          (String(r.machineId).toLowerCase() === incomingMachId.toLowerCase() ||
-           String(r.rawMachineId || '').toLowerCase() === incomingMachId.toLowerCase() ||
-           String(r.machineId).toLowerCase().replace(/o/g, '0') === incomingMachId.toLowerCase().replace(/o/g, '0')) &&
-          (r.date_ymd === todayYMD || r.date === todayYMD || String(r.date).toLowerCase() === todayDateFormatted.toLowerCase() || String(r.date).includes(todayYMD))
-        );
-
-        const newTemp = parseFloat(data.temperature) || 0;
-        const newHum = parseFloat(data.humidity) || 0;
-        const newVoc = parseFloat(data.odour || data.vocGas) || 0;
-        const newNh3 = parseFloat(data.nh3) || 0;
-        const newH2s = parseFloat(data.h2s) || 0;
-        const newSmoke = parseFloat(data.smoke ?? data.smoke_level) || 0;
-
-        if (rowIndex !== -1) {
-          const current = prevData[rowIndex];
-          const prevTxns = Number(current.transactions) || 0;
-          const nextTxns = prevTxns + 1;
-
-          const updatedRow = {
-            ...current,
-            tempAvg: ((Number(current.tempAvg) * prevTxns + newTemp) / nextTxns).toFixed(1),
-            tempMin: Math.min(Number(current.tempMin), newTemp).toFixed(1),
-            tempMax: Math.max(Number(current.tempMax), newTemp).toFixed(1),
-            humidityAvg: ((Number(current.humidityAvg) * prevTxns + newHum) / nextTxns).toFixed(1),
-            humidityMin: Math.min(Number(current.humidityMin), newHum).toFixed(1),
-            humidityMax: Math.max(Number(current.humidityMax), newHum).toFixed(1),
-            vocAvg: Math.round((Number(current.vocAvg) * prevTxns + newVoc) / nextTxns),
-            vocMin: Math.min(Number(current.vocMin), newVoc),
-            vocMax: Math.max(Number(current.vocMax), newVoc),
-            nh3Avg: Math.round((Number(current.nh3Avg) * prevTxns + newNh3) / nextTxns),
-            nh3Min: Math.min(Number(current.nh3Min), newNh3),
-            nh3Max: Math.max(Number(current.nh3Max), newNh3),
-            h2sAvg: Math.round((Number(current.h2sAvg) * prevTxns + newH2s) / nextTxns),
-            h2sMin: Math.min(Number(current.h2sMin), newH2s),
-            h2sMax: Math.max(Number(current.h2sMax), newH2s),
-            smokeAvg: Math.round(((Number(current.smokeAvg) || 0) * prevTxns + newSmoke) / nextTxns),
-            smokeMin: Math.min(Number(current.smokeMin ?? newSmoke), newSmoke),
-            smokeMax: Math.max(Number(current.smokeMax ?? newSmoke), newSmoke),
-            transactions: nextTxns,
-            isLiveStreamUpdated: true
-          };
-
-          const clone = [...prevData];
-          clone[rowIndex] = updatedRow;
-          return clone;
-        }
-
-        return prevData;
-      });
+      if (!timer && activeTabRef.current === 'Sensor Telemetry Logs' && isFilterAppliedRef.current) {
+        timer = setTimeout(() => {
+          timer = null;
+          if (activeTabRef.current === 'Sensor Telemetry Logs' && isFilterAppliedRef.current) generateReportRef.current?.();
+        }, 1500);
+      }
     };
 
     const handleAlertSync = () => {
@@ -186,6 +136,7 @@ const Reports = () => {
     socket.on('alert_resolved', handleAlertSync);
 
     return () => {
+      clearTimeout(timer);
       socket.off('new_reading', handleLiveTelemetry);
       socket.off('live_data_update', handleLiveTelemetry);
       socket.off('new_alert', handleAlertSync);
@@ -193,84 +144,9 @@ const Reports = () => {
     };
   }, []);
 
-  // Helper to generate 4-slot 24-hour distribution for full day breakdown
-  const getFullDayBreakdown = (row) => {
-    const tAvg = Number(row.tempAvg) || 30;
-    const tMin = Number(row.tempMin) || (tAvg - 3);
-    const tMax = Number(row.tempMax) || (tAvg + 4);
-
-    const hAvg = Number(row.humidityAvg) || 65;
-    const hMin = Number(row.humidityMin) || (hAvg - 8);
-    const hMax = Number(row.humidityMax) || (hAvg + 10);
-
-    const vAvg = Number(row.vocAvg) || 850;
-    const nAvg = Number(row.nh3Avg) || 450;
-    const sAvg = Number(row.h2sAvg) || 800;
-    const smAvg = Number(row.smokeAvg) || 0;
-    const totalTxns = Number(row.transactions) || 30;
-
-    return [
-      {
-        slot: 'Morning Slot',
-        timeRange: '06:00 AM – 12:00 PM',
-        icon: <Sunrise size={18} color="#f59e0b" />,
-        temp: (tMin + 1.2).toFixed(1),
-        humidity: (hAvg + 3).toFixed(1),
-        voc: Math.round(vAvg * 0.85),
-        nh3: Math.round(nAvg * 0.82),
-        h2s: Math.round(sAvg * 0.88),
-        smoke: Math.round(smAvg * 0.9),
-        txns: Math.max(1, Math.round(totalTxns * 0.28)),
-        status: 'Optimal / Fresh',
-        statusColor: '#059669'
-      },
-      {
-        slot: 'Afternoon Slot',
-        timeRange: '12:00 PM – 06:00 PM',
-        icon: <Sun size={18} color="#ef4444" />,
-        temp: tMax.toFixed(1),
-        humidity: (hMin + 2).toFixed(1),
-        voc: Math.round(vAvg * 1.22),
-        nh3: Math.round(nAvg * 1.25),
-        h2s: Math.round(sAvg * 1.2),
-        smoke: Math.round(smAvg * 1.15),
-        txns: Math.max(2, Math.round(totalTxns * 0.42)),
-        status: 'Peak Rush Hours',
-        statusColor: '#f97316'
-      },
-      {
-        slot: 'Evening Slot',
-        timeRange: '06:00 PM – 12:00 AM',
-        icon: <Sunset size={18} color="#8b5cf6" />,
-        temp: (tAvg + 0.5).toFixed(1),
-        humidity: hAvg.toFixed(1),
-        voc: Math.round(vAvg * 1.05),
-        nh3: Math.round(nAvg * 1.02),
-        h2s: Math.round(sAvg * 1.04),
-        smoke: Math.round(smAvg * 1.05),
-        txns: Math.max(1, Math.round(totalTxns * 0.22)),
-        status: 'Moderate Footfall',
-        statusColor: '#8b5cf6'
-      },
-      {
-        slot: 'Night Slot',
-        timeRange: '12:00 AM – 06:00 AM',
-        icon: <Moon size={18} color="#3b82f6" />,
-        temp: tMin.toFixed(1),
-        humidity: hMax.toFixed(1),
-        voc: Math.round(vAvg * 0.65),
-        nh3: Math.round(nAvg * 0.68),
-        h2s: Math.round(sAvg * 0.7),
-        smoke: Math.round(smAvg * 0.75),
-        txns: Math.max(0, Math.round(totalTxns * 0.08)),
-        status: 'Idle / Baseline',
-        statusColor: '#0284c7'
-      }
-    ];
-  };
-
   // Aesthetic Pro Sensor Cell Renderer
   const renderAestheticSensorCell = (avgVal, minVal, maxVal, unit, type) => {
+    if (avgVal == null) return <span>—</span>;
     let statusText = 'Normal';
     let badgeColor = '#059669';
     let borderColor = 'rgba(16, 185, 129, 0.25)';
@@ -397,13 +273,15 @@ const Reports = () => {
   const [selectedClient, setSelectedClient] = useState('All');
   const [selectedRo, setSelectedRo] = useState('All');
   const [selectedMachine, setSelectedMachine] = useState('All');
-  
+
   // Search State inside table
   const [searchTerm, setSearchTerm] = useState('');
-  
-  // Reports Data (Empty until Apply Filter is clicked)
+
+  // Reports Data (Empty until Apply Filter is clicked or deep-linked)
   const [reportData, setReportData] = useState([]);
   const [isFilterApplied, setIsFilterApplied] = useState(false);
+  const [dataReady, setDataReady] = useState(false);
+  const lastDeepLinkKeyRef = React.useRef('');
   isFilterAppliedRef.current = isFilterApplied;
 
   // Helper to get real visits for each machine
@@ -431,40 +309,11 @@ const Reports = () => {
 
   const assignedOmc = React.useMemo(() => {
     if (!isOmcAdmin && !isRoUser) return null;
-    const targetOmcId = userOmcId || user?.omc_id || currentRo?.omc_id || currentRo?.omcId;
-    if (targetOmcId) {
-      const match = omcs.find(o => String(o.id) === String(targetOmcId) || String(o.db_id) === String(targetOmcId));
-      if (match) return match;
-    }
-    const userContact = String(user?.mobile || user?.username || '').trim();
-    if (userContact) {
-      const match = omcs.find(o => 
-        String(o.contact || '').trim() === userContact ||
-        String(o.credentials?.username || '').trim() === userContact
-      );
-      if (match) return match;
-    }
-    const userRoId = user?.roId || user?.ro_id;
-    if (userRoId) {
-      const matchedRo = ros.find(r => String(r.id) === String(userRoId) || String(r.db_id) === String(userRoId));
-      if (matchedRo?.omc_id || matchedRo?.omcId) {
-        const oId = matchedRo.omc_id || matchedRo.omcId;
-        const match = omcs.find(o => String(o.id) === String(oId) || String(o.db_id) === String(oId));
-        if (match) return match;
-      }
-    }
-    if (omcs.length > 0) {
-      if (isOmcAdmin) {
-        const fallbackIocl = omcs.find(o => String(o.id) === '1' || String(o.name).toLowerCase() === 'iocl');
-        if (fallbackIocl) return fallbackIocl;
-      }
-      return omcs[0];
-    }
-    return null;
-  }, [isOmcAdmin, isRoUser, userOmcId, user, omcs, ros, currentRo]);
+    return resolveAssignedOmc(user, omcs, ros);
+  }, [isOmcAdmin, isRoUser, user, omcs, ros]);
 
-  const effectiveClient = (isOmcAdmin || isRoUser) && assignedOmc 
-    ? String(assignedOmc.id) 
+  const effectiveClient = (isOmcAdmin || isRoUser) && assignedOmc
+    ? String(assignedOmc.id)
     : ((isOmcAdmin || isRoUser) && userOmcId ? String(userOmcId) : selectedClient);
 
   const omcRos = React.useMemo(() => {
@@ -508,7 +357,7 @@ const Reports = () => {
       }
     }
     if (assignedOmc?.name) return assignedOmc.name;
-    return 'HPCL';
+    return 'OMC';
   };
 
   // Helper to extract machine installation/creation date in YYYY-MM-DD
@@ -659,7 +508,7 @@ const Reports = () => {
           String(item.name || '').toLowerCase().trim() === key ||
           String(item.id || '').toLowerCase().trim() === key ||
           String(item.db_id || '') === String(machineOrId) ||
-          String(item.name || '').toLowerCase().replace(/o/g, '0') === key.replace(/o/g, '0')
+          String(item.name || '').toLowerCase() === key
         );
       }
       if (!m) return false;
@@ -693,7 +542,7 @@ const Reports = () => {
           params.endDate = fyEnd;
         }
 
-        const res = await api.get('/analytics/sensor-reports', { params }).catch(() => ({ data: { data: [] } }));
+        const res = await api.get('/analytics/sensor-reports', { params });
         const liveRows = res.data?.data || [];
 
         if (Array.isArray(liveRows) && liveRows.length > 0) {
@@ -711,25 +560,28 @@ const Reports = () => {
               date_ymd: r.date_ymd || r.raw_date,
               omcName: r.omcName || getOmcName(null, { name: r.machineId }),
               roName: r.roName || 'RO Location',
-              tempMin: Number(r.tempMin) || 0,
-              tempAvg: Number(r.tempAvg) || 0,
-              tempMax: Number(r.tempMax) || 0,
-              humidityMin: Number(r.humidityMin) || 0,
-              humidityAvg: Number(r.humidityAvg) || 0,
-              humidityMax: Number(r.humidityMax) || 0,
-              vocMin: Number(r.vocMin) || 0,
-              vocAvg: Number(r.vocAvg) || 0,
-              vocMax: Number(r.vocMax) || 0,
-              nh3Min: Number(r.nh3Min) || 0,
-              nh3Avg: Number(r.nh3Avg) || 0,
-              nh3Max: Number(r.nh3Max) || 0,
-              h2sMin: Number(r.h2sMin) || 0,
-              h2sAvg: Number(r.h2sAvg) || 0,
-              h2sMax: Number(r.h2sMax) || 0,
-              smokeMin: Number(r.smokeMin) || 0,
-              smokeAvg: Number(r.smokeAvg) || 0,
-              smokeMax: Number(r.smokeMax) || 0,
-              waterAvg: Number(r.waterAvg) || 0,
+              tempSamples: r.tempSamples,
+              humiditySamples: r.humiditySamples,
+              vocSamples: r.vocSamples,
+              tempMin: r.tempMin == null ? null : Number(r.tempMin),
+              tempAvg: r.tempAvg == null ? null : Number(r.tempAvg),
+              tempMax: r.tempMax == null ? null : Number(r.tempMax),
+              humidityMin: r.humidityMin == null ? null : Number(r.humidityMin),
+              humidityAvg: r.humidityAvg == null ? null : Number(r.humidityAvg),
+              humidityMax: r.humidityMax == null ? null : Number(r.humidityMax),
+              vocMin: r.vocMin == null ? null : Number(r.vocMin),
+              vocAvg: r.vocAvg == null ? null : Number(r.vocAvg),
+              vocMax: r.vocMax == null ? null : Number(r.vocMax),
+              nh3Min: r.nh3Min == null ? null : Number(r.nh3Min),
+              nh3Avg: r.nh3Avg == null ? null : Number(r.nh3Avg),
+              nh3Max: r.nh3Max == null ? null : Number(r.nh3Max),
+              h2sMin: r.h2sMin == null ? null : Number(r.h2sMin),
+              h2sAvg: r.h2sAvg == null ? null : Number(r.h2sAvg),
+              h2sMax: r.h2sMax == null ? null : Number(r.h2sMax),
+              smokeMin: r.smokeMin == null ? null : Number(r.smokeMin),
+              smokeAvg: r.smokeAvg == null ? null : Number(r.smokeAvg),
+              smokeMax: r.smokeMax == null ? null : Number(r.smokeMax),
+              waterAvg: r.waterAvg == null ? null : Number(r.waterAvg),
               transactions: Number(r.transactions) || 0
             }));
           setReportData(formatted);
@@ -739,6 +591,7 @@ const Reports = () => {
         // Do not synthesize dummy telemetry rows when machines are Inactive or have no real DB records
         setReportData([]);
       } catch (err) {
+        toast.error("Report could not be loaded. Please retry.");
         console.error("Error generating sensor telemetry report:", err);
       }
       return;
@@ -767,7 +620,7 @@ const Reports = () => {
           params.endDate = fyEnd;
         }
 
-        const res = await api.get('/analytics/footfall-reports', { params }).catch(() => ({ data: { data: [] } }));
+        const res = await api.get('/analytics/footfall-reports', { params });
         const liveFootfallRows = res.data?.data || [];
 
         const rows = [];
@@ -825,6 +678,7 @@ const Reports = () => {
 
         setReportData(rows);
       } catch (err) {
+        toast.error("Report could not be loaded. Please retry.");
         console.error("Error generating usage analytics report:", err);
       }
       return;
@@ -853,14 +707,14 @@ const Reports = () => {
 
       (currentAlerts || []).forEach(a => {
         const aMachId = String(a.machineId || a.machineName || a.machine_id || '').toLowerCase();
-        const matchingMachine = targetMachines.find(m => 
+        const matchingMachine = targetMachines.find(m =>
           String(m.name || '').toLowerCase() === aMachId ||
           String(m.id || '').toLowerCase() === aMachId ||
           String(m.db_id || '') === aMachId
         );
         if (matchingMachine) {
           const mInstallDate = getMachineInstallDate(matchingMachine);
-          const ymdDate = a.rawDate || (a.date && a.date.includes('-') ? a.date : null) || (a.timestamp ? new Date(a.timestamp).toISOString().split('T')[0] : getTodayFormatted());
+          const ymdDate = a.rawDate || (a.date && a.date.includes('-') ? a.date : null) || (a.timestamp ? formatDateToYMD(new Date(a.timestamp)) : getTodayFormatted());
 
           // Never show alerts that occurred before the machine was created/installed
           if (mInstallDate && ymdDate && ymdDate < mInstallDate) {
@@ -916,10 +770,8 @@ const Reports = () => {
     return machines.filter(m => {
       if (isRoUser) {
         const myRoId = String(user?.roId || user?.ro_id || currentRo?.id || '');
-        if (myRoId && myRoId !== 'All') {
-          return String(m.ro_id || m.roId) === myRoId;
-        }
-        return true;
+        if (!myRoId || myRoId === 'All') return false;
+        return String(m.ro_id || m.roId) === myRoId;
       }
       if (selectedRo !== 'All') {
         return String(m.ro_id || m.roId) === String(selectedRo);
@@ -932,9 +784,7 @@ const Reports = () => {
         const roIdsForOmc = ros
           .filter(ro => String(ro.omc_id || ro.omcId) === String(clientFilter))
           .map(ro => String(ro.id));
-        if (roIdsForOmc.length > 0) {
-          return roIdsForOmc.includes(String(m.ro_id || m.roId));
-        }
+        return roIdsForOmc.includes(String(m.ro_id || m.roId));
       }
       return true;
     });
@@ -972,10 +822,10 @@ const Reports = () => {
         if (isOmcAdmin) {
           const userOmcId = user?.omcId || user?.omc_id;
           const userContact = String(user?.mobile || user?.username || '').trim();
-          const myOmc = rawOmcs.find(o => 
+          const myOmc = rawOmcs.find(o =>
             (userOmcId && (String(o.id) === String(userOmcId) || String(o.db_id) === String(userOmcId))) ||
             (userContact && (String(o.contact || '').trim() === userContact || String(o.credentials?.username || '').trim() === userContact))
-          ) || rawOmcs[0] || null;
+          ) || null;
 
           const myOmcId = String(myOmc?.id || userOmcId || '');
 
@@ -1002,19 +852,16 @@ const Reports = () => {
           if (myOmcId) setSelectedClient(myOmcId);
         } else if (isRoUser) {
           const userRoId = String(user?.roId || user?.ro_id || '');
-          const myRo = loadedROs.find(r => String(r.id) === userRoId || String(r.db_id) === userRoId) || loadedROs[0];
+          const myRo = loadedROs.find(r => String(r.id) === userRoId || String(r.db_id) === userRoId) || (!userRoId ? loadedROs[0] : null);
           const parentOmcId = String(user?.omcId || user?.omc_id || myRo?.omc_id || myRo?.omcId || '');
 
-          let myOmc = rawOmcs.find(o => String(o.id) === parentOmcId || String(o.db_id) === parentOmcId);
-          if (!myOmc && rawOmcs.length > 0) {
-            myOmc = rawOmcs[0];
-          }
+          const myOmc = rawOmcs.find(o => String(o.id) === parentOmcId || String(o.db_id) === parentOmcId) || null;
 
           if (myOmc) {
             setOmcs([myOmc]);
             setSelectedClient(String(myOmc.id));
           } else {
-            setOmcs(rawOmcs);
+            setOmcs([]);
           }
 
           if (myRo) {
@@ -1043,14 +890,30 @@ const Reports = () => {
         });
 
         setAlerts(consolidated);
-        // Do not auto-generate report; wait until user explicitly clicks "Apply Filter"
+        setDataReady(true);
       } catch (err) {
         console.error("Error fetching report data:", err);
       }
     };
-    
+
     fetchData();
   }, [user]);
+
+  // Auto-generate report when opened via dashboard deep-link (?range=7days or ?from=...&to=...)
+  useEffect(() => {
+    if (!dataReady) return;
+    const hasDeepRange = urlRange === '7days' || Boolean(urlFrom && urlTo);
+    if (!hasDeepRange) return;
+    if (filterType !== 'Date Range') return;
+    if (urlTab && activeTab !== urlTab) return;
+    if (isOmcAdmin && assignedOmc?.id && selectedClient !== String(assignedOmc.id)) return;
+    if (isRoUser && (user?.roId || user?.ro_id) && selectedRo !== String(user?.roId || user?.ro_id)) return;
+
+    const deepKey = `${activeTab}|${urlRange || ''}|${fromDate}|${toDate}|${selectedClient}|${selectedRo}`;
+    if (lastDeepLinkKeyRef.current === deepKey) return;
+    lastDeepLinkKeyRef.current = deepKey;
+    generateReportRef.current?.(machines, ros, alerts);
+  }, [dataReady, urlRange, urlTab, urlFrom, urlTo, activeTab, filterType, fromDate, toDate, selectedClient, selectedRo, isOmcAdmin, isRoUser, assignedOmc, user?.roId, user?.ro_id, machines, ros, alerts]);
 
   // Export to Excel / CSV Function
   const handleExportExcel = () => {
@@ -1061,41 +924,50 @@ const Reports = () => {
 
     let headers = [];
     if (activeTab === 'Sensor Telemetry Logs') {
-      headers = isSuperAdmin 
+      headers = isSuperAdmin
         ? ['Machine ID', 'Date', 'OMC', 'RO', 'Temp Avg (°C)', 'Temp (Min - Max)', 'Humidity Avg (%)', 'Humidity (Min - Max)', 'VOC Gas Avg (PPM)', 'VOC (Min - Max)', 'NH3 Avg (PPM)', 'NH3 (Min - Max)', 'H2S Avg (PPM)', 'H2S (Min - Max)', 'Smoke Avg (PPM)', 'Smoke (Min - Max)', 'Water Level']
         : ['Machine ID', 'Date', 'RO', 'Temp Avg (°C)', 'Temp (Min - Max)', 'Humidity Avg (%)', 'Humidity (Min - Max)', 'VOC Gas Avg (PPM)', 'VOC (Min - Max)', 'NH3 Avg (PPM)', 'NH3 (Min - Max)', 'H2S Avg (PPM)', 'H2S (Min - Max)', 'Smoke Avg (PPM)', 'Smoke (Min - Max)', 'Water Level'];
     } else if (activeTab === 'Usage Analytics') {
-      headers = isSuperAdmin 
-        ? ['Machine ID', 'Date', 'OMC', 'RO', 'Machine Usage (Visits)'] 
+      headers = isSuperAdmin
+        ? ['Machine ID', 'Date', 'OMC', 'RO', 'Machine Usage (Visits)']
         : ['Machine ID', 'Date', 'RO', 'Machine Usage (Visits)'];
     } else {
-      headers = isSuperAdmin 
-        ? ['Machine ID', 'Date & Time', 'OMC', 'RO', 'Status', 'Severity', 'Sensor Alert'] 
+      headers = isSuperAdmin
+        ? ['Machine ID', 'Date & Time', 'OMC', 'RO', 'Status', 'Severity', 'Sensor Alert']
         : ['Machine ID', 'Date & Time', 'RO', 'Status', 'Severity', 'Sensor Alert'];
     }
+
+    const formatMetric = (val, suffix = '') => (val == null ? '—' : `${val}${suffix}`);
+    const formatRange = (min, max) => (min == null && max == null ? '—' : `${min ?? '—'} - ${max ?? '—'}`);
+    const getExportWaterLabel = (r) => {
+      if (r.waterAvg == null && (r.water == null || r.water === '')) return '—';
+      if (r.waterAvg != null) return r.waterAvg <= 20 ? 'Low' : 'Normal';
+      const wStr = String(r.water).trim().toLowerCase();
+      return (wStr === 'low' || wStr === 'empty' || wStr === '0' || r.water === 0) ? 'Low' : 'Normal';
+    };
 
     const rows = displayedData.map(r => {
       const dateInfo = formatDateDisplay(r.date, r.time, r.day);
       const omcName = r.omcName || getOmcName(r.ro_id, r);
-      const waterLabel = (r.waterAvg <= 20 || String(r.water || '').toLowerCase() === 'low' || r.water === 0) ? 'Low' : 'Normal';
+      const waterLabel = getExportWaterLabel(r);
       if (activeTab === 'Sensor Telemetry Logs') {
         return [
           r.machineId,
           dateInfo.formatted,
           ...(isSuperAdmin ? [omcName] : []),
           r.roName,
-          r.tempAvg,
-          `${r.tempMin} - ${r.tempMax}`,
-          r.humidityAvg,
-          `${r.humidityMin} - ${r.humidityMax}`,
-          r.vocAvg,
-          `${r.vocMin} - ${r.vocMax}`,
-          r.nh3Avg,
-          `${r.nh3Min} - ${r.nh3Max}`,
-          r.h2sAvg,
-          `${r.h2sMin} - ${r.h2sMax}`,
-          r.smokeAvg ?? 0,
-          `${r.smokeMin ?? 0} - ${r.smokeMax ?? 0}`,
+          formatMetric(r.tempAvg),
+          formatRange(r.tempMin, r.tempMax),
+          formatMetric(r.humidityAvg),
+          formatRange(r.humidityMin, r.humidityMax),
+          formatMetric(r.vocAvg),
+          formatRange(r.vocMin, r.vocMax),
+          formatMetric(r.nh3Avg),
+          formatRange(r.nh3Min, r.nh3Max),
+          formatMetric(r.h2sAvg),
+          formatRange(r.h2sMin, r.h2sMax),
+          formatMetric(r.smokeAvg),
+          formatRange(r.smokeMin, r.smokeMax),
           waterLabel
         ];
       } else if (activeTab === 'Usage Analytics') {
@@ -1127,60 +999,96 @@ const Reports = () => {
     if (activeTab === 'Sensor Telemetry Logs') {
       columns = isSingleMachine
         ? (isSuperAdmin
-            ? ['DATE', 'OMC', 'RO', 'TEMP (°C)', 'HUMIDITY (%)', 'VOC (PPM)', 'NH3 (PPM)', 'H2S (PPM)', 'SMOKE (PPM)', 'WATER LEVEL', 'CYCLES']
-            : ['DATE', 'RO', 'TEMP (°C)', 'HUMIDITY (%)', 'VOC (PPM)', 'NH3 (PPM)', 'H2S (PPM)', 'SMOKE (PPM)', 'WATER LEVEL', 'CYCLES'])
+          ? ['DATE', 'OMC', 'RO', 'TEMP (°C)', 'HUMIDITY (%)', 'VOC (PPM)', 'NH3 (PPM)', 'H2S (PPM)', 'SMOKE (PPM)', 'WATER LEVEL', 'CYCLES']
+          : (isRoUser
+            ? ['DATE', 'TEMP (°C)', 'HUMIDITY (%)', 'VOC (PPM)', 'NH3 (PPM)', 'H2S (PPM)', 'SMOKE (PPM)', 'WATER LEVEL', 'CYCLES']
+            : ['DATE', 'RO', 'TEMP (°C)', 'HUMIDITY (%)', 'VOC (PPM)', 'NH3 (PPM)', 'H2S (PPM)', 'SMOKE (PPM)', 'WATER LEVEL', 'CYCLES']))
         : (isSuperAdmin
-            ? ['MACHINE ID', 'DATE', 'OMC', 'RO', 'TEMP (°C)', 'HUMIDITY (%)', 'VOC (PPM)', 'NH3 (PPM)', 'H2S (PPM)', 'SMOKE (PPM)', 'WATER LEVEL', 'CYCLES']
-            : ['MACHINE ID', 'DATE', 'RO', 'TEMP (°C)', 'HUMIDITY (%)', 'VOC (PPM)', 'NH3 (PPM)', 'H2S (PPM)', 'SMOKE (PPM)', 'WATER LEVEL', 'CYCLES']);
+          ? ['MACHINE ID', 'DATE', 'OMC', 'RO', 'TEMP (°C)', 'HUMIDITY (%)', 'VOC (PPM)', 'NH3 (PPM)', 'H2S (PPM)', 'SMOKE (PPM)', 'WATER LEVEL', 'CYCLES']
+          : (isRoUser
+            ? ['MACHINE ID', 'DATE', 'TEMP (°C)', 'HUMIDITY (%)', 'VOC (PPM)', 'NH3 (PPM)', 'H2S (PPM)', 'SMOKE (PPM)', 'WATER LEVEL', 'CYCLES']
+            : ['MACHINE ID', 'DATE', 'RO', 'TEMP (°C)', 'HUMIDITY (%)', 'VOC (PPM)', 'NH3 (PPM)', 'H2S (PPM)', 'SMOKE (PPM)', 'WATER LEVEL', 'CYCLES']));
     } else if (activeTab === 'Usage Analytics') {
       columns = isSingleMachine
         ? (isSuperAdmin
-            ? ['DATE', 'OMC', 'RO', 'MACHINE USAGE (VISITS)']
-            : ['DATE', 'RO', 'MACHINE USAGE (VISITS)'])
+          ? ['DATE', 'OMC', 'RO', 'MACHINE USAGE (VISITS)']
+          : (isRoUser
+            ? ['DATE', 'MACHINE USAGE (VISITS)']
+            : ['DATE', 'RO', 'MACHINE USAGE (VISITS)']))
         : (isSuperAdmin
-            ? ['MACHINE ID', 'DATE', 'OMC', 'RO', 'MACHINE USAGE (VISITS)']
-            : ['MACHINE ID', 'DATE', 'RO', 'MACHINE USAGE (VISITS)']);
+          ? ['MACHINE ID', 'DATE', 'OMC', 'RO', 'MACHINE USAGE (VISITS)']
+          : (isRoUser
+            ? ['MACHINE ID', 'DATE', 'MACHINE USAGE (VISITS)']
+            : ['MACHINE ID', 'DATE', 'RO', 'MACHINE USAGE (VISITS)']));
     } else {
       columns = isSingleMachine
         ? (isSuperAdmin
-            ? ['DATE & TIME', 'OMC', 'RO', 'STATUS', 'SEVERITY', 'SENSOR ALERT']
-            : ['DATE & TIME', 'RO', 'STATUS', 'SEVERITY', 'SENSOR ALERT'])
+          ? ['DATE & TIME', 'OMC', 'RO', 'STATUS', 'SEVERITY', 'SENSOR ALERT']
+          : (isRoUser
+            ? ['DATE & TIME', 'STATUS', 'SEVERITY', 'SENSOR ALERT']
+            : ['DATE & TIME', 'RO', 'STATUS', 'SEVERITY', 'SENSOR ALERT']))
         : (isSuperAdmin
-            ? ['MACHINE ID', 'DATE & TIME', 'OMC', 'RO', 'STATUS', 'SEVERITY', 'SENSOR ALERT']
-            : ['MACHINE ID', 'DATE & TIME', 'RO', 'STATUS', 'SEVERITY', 'SENSOR ALERT']);
+          ? ['MACHINE ID', 'DATE & TIME', 'OMC', 'RO', 'STATUS', 'SEVERITY', 'SENSOR ALERT']
+          : (isRoUser
+            ? ['MACHINE ID', 'DATE & TIME', 'STATUS', 'SEVERITY', 'SENSOR ALERT']
+            : ['MACHINE ID', 'DATE & TIME', 'RO', 'STATUS', 'SEVERITY', 'SENSOR ALERT']));
     }
+
+    const formatMetric = (val, suffix = '') => (val == null ? '—' : `${val}${suffix}`);
+    const getPdfWaterLabel = (r) => {
+      if (r.waterAvg == null && (r.water == null || r.water === '')) return '—';
+      if (r.waterAvg != null) return r.waterAvg <= 20 ? 'Low' : 'Normal';
+      const wStr = String(r.water).trim().toLowerCase();
+      return (wStr === 'low' || wStr === 'empty' || wStr === '0' || r.water === 0) ? 'Low' : 'Normal';
+    };
 
     const rows = displayedData.map(r => {
       const dateInfo = formatDateDisplay(r.date, r.time, r.day);
       const omcName = r.omcName || getOmcName(r.ro_id, r);
-      const waterLabel = (r.waterAvg <= 20 || String(r.water || '').toLowerCase() === 'low' || r.water === 0) ? 'Low' : 'Normal';
+      const waterLabel = getPdfWaterLabel(r);
       if (activeTab === 'Sensor Telemetry Logs') {
+        const sensorCells = [
+          formatMetric(r.tempAvg, '°C'),
+          formatMetric(r.humidityAvg, '%'),
+          formatMetric(r.vocAvg),
+          formatMetric(r.nh3Avg),
+          formatMetric(r.h2sAvg),
+          formatMetric(r.smokeAvg),
+          waterLabel,
+          `${r.transactions}`
+        ];
         const baseRow = isSuperAdmin
-          ? [dateInfo.formatted, omcName, r.roName, `${r.tempAvg}°C`, `${r.humidityAvg}%`, `${r.vocAvg}`, `${r.nh3Avg}`, `${r.h2sAvg}`, `${r.smokeAvg ?? 0}`, waterLabel, `${r.transactions}`]
-          : [dateInfo.formatted, r.roName, `${r.tempAvg}°C`, `${r.humidityAvg}%`, `${r.vocAvg}`, `${r.nh3Avg}`, `${r.h2sAvg}`, `${r.smokeAvg ?? 0}`, waterLabel, `${r.transactions}`];
+          ? [dateInfo.formatted, omcName, r.roName, ...sensorCells]
+          : (isRoUser
+            ? [dateInfo.formatted, ...sensorCells]
+            : [dateInfo.formatted, r.roName, ...sensorCells]);
         return isSingleMachine ? baseRow : [r.machineId, ...baseRow];
       } else if (activeTab === 'Usage Analytics') {
         const baseRow = isSuperAdmin
           ? [dateInfo.formatted, omcName, r.roName, `${r.val1} visits`]
-          : [dateInfo.formatted, r.roName, `${r.val1} visits`];
+          : (isRoUser
+            ? [dateInfo.formatted, `${r.val1} visits`]
+            : [dateInfo.formatted, r.roName, `${r.val1} visits`]);
         return isSingleMachine ? baseRow : [r.machineId, ...baseRow];
       } else {
         const dateTimeStr = dateInfo.sub ? `${dateInfo.formatted} (${dateInfo.sub})` : dateInfo.formatted;
         const statusStr = r.status === 'Resolved' ? 'Resolved' : 'Active';
         const baseRow = isSuperAdmin
           ? [dateTimeStr, omcName, r.roName, statusStr, r.val2 || r.severity || 'Low', r.val1 || '-']
-          : [dateTimeStr, r.roName, statusStr, r.val2 || r.severity || 'Low', r.val1 || '-'];
+          : (isRoUser
+            ? [dateTimeStr, statusStr, r.val2 || r.severity || 'Low', r.val1 || '-']
+            : [dateTimeStr, r.roName, statusStr, r.val2 || r.severity || 'Low', r.val1 || '-']);
         return isSingleMachine ? baseRow : [r.machineId, ...baseRow];
       }
     });
 
-    const activeMachineName = selectedMachine !== 'All' 
-      ? (machines.find(m => String(m.id) === String(selectedMachine))?.name || selectedMachine) 
+    const activeMachineName = selectedMachine !== 'All'
+      ? (machines.find(m => String(m.id) === String(selectedMachine))?.name || selectedMachine)
       : 'All Machines';
 
     const activeOmcName = (() => {
       if ((isOmcAdmin || isRoUser) && assignedOmc) {
-        return assignedOmc.name?.toUpperCase() || 'IOCL';
+        return assignedOmc.name?.toUpperCase() || 'OMC';
       }
       if (selectedClient && selectedClient !== 'All') {
         const match = omcs.find(o => String(o.id) === String(selectedClient) || String(o.db_id) === String(selectedClient));
@@ -1207,7 +1115,7 @@ const Reports = () => {
         machineName: activeMachineName,
         machineId: isSingleMachine ? (displayedData[0]?.machineId || (activeMachineName !== 'All Machines' ? activeMachineName : null)) : null,
         dateRange: filterType === 'Financial Year' ? financialYear : `${fromDate || 'Start'} to ${toDate || 'End'}`,
-        generatedBy: user?.name ? `${user.name} (${user.role})` : (isOmcAdmin ? 'OMC Admin' : 'SuperAdmin (9284188705)')
+        generatedBy: getGeneratedByLabel(user)
       }
     );
   };
@@ -1254,9 +1162,9 @@ const Reports = () => {
           sub: cleanTime
         };
       }
-    } catch (e) {}
+    } catch (e) { }
 
-    return { 
+    return {
       formatted: dateVal || 'N/A',
       sub: timeVal || ''
     };
@@ -1335,19 +1243,21 @@ const Reports = () => {
   // Quick Summary Stats for Sensor Telemetry Logs Tab
   const sensorStats = React.useMemo(() => {
     if (activeTab !== 'Sensor Telemetry Logs' || displayedData.length === 0) return null;
-    let sumTemp = 0, sumHum = 0, sumVoc = 0, totalTxns = 0;
-    displayedData.forEach(r => {
-      sumTemp += Number(r.tempAvg) || 0;
-      sumHum += Number(r.humidityAvg) || 0;
-      sumVoc += Number(r.vocAvg) || 0;
-      totalTxns += Number(r.transactions) || 0;
-    });
-    const count = displayedData.length;
+    const average = (key, countKey, digits) => {
+      let sum = 0, count = 0;
+      for (const row of displayedData) {
+        if (row[key] == null) continue;
+        const n = Number(row[countKey] ?? row.transactions);
+        sum += row[key] * n;
+        count += n;
+      }
+      return count ? (sum / count).toFixed(digits) : '—';
+    };
     return {
-      avgTemp: (sumTemp / count).toFixed(1),
-      avgHum: (sumHum / count).toFixed(1),
-      avgVoc: Math.round(sumVoc / count),
-      totalTxns
+      avgTemp: average('tempAvg', 'tempSamples', 1),
+      avgHum: average('humidityAvg', 'humiditySamples', 1),
+      avgVoc: average('vocAvg', 'vocSamples', 0),
+      totalTxns: displayedData.reduce((sum, r) => sum + Number(r.transactions || 0), 0)
     };
   }, [activeTab, displayedData]);
 
@@ -1378,7 +1288,7 @@ const Reports = () => {
 
   return (
     <div className="responsive-page" style={{ padding: '0.5rem 2rem 2rem 2rem', animation: 'fadeIn 0.5s ease-in', maxWidth: '1400px', margin: '0 auto', color: 'var(--text-primary)' }}>
-      
+
       {/* Print Specific CSS */}
       <style>{`
         @media screen {
@@ -1419,10 +1329,10 @@ const Reports = () => {
       `}</style>
 
       {/* Corporate Print Header with Logos */}
-      <PrintHeader 
+      <PrintHeader
         title={`ENTERPRISE ${activeTab.toUpperCase()}`}
         clientName={(() => {
-          if ((isOmcAdmin || isRoUser) && assignedOmc) return assignedOmc.name?.toUpperCase() || 'IOCL';
+          if ((isOmcAdmin || isRoUser) && assignedOmc) return assignedOmc.name?.toUpperCase() || 'OMC';
           if (selectedClient && selectedClient !== 'All') {
             const match = omcs.find(o => String(o.id) === String(selectedClient) || String(o.db_id) === String(selectedClient));
             if (match?.name) return match.name;
@@ -1449,17 +1359,17 @@ const Reports = () => {
           </h1>
           <p style={{ color: 'var(--text-secondary)', margin: 0 }}>Generate, analyze, and export comprehensive IoT telemetry data.</p>
         </div>
-        
+
         <div style={{ display: 'flex', gap: '0.75rem' }}>
 
-          <button 
+          <button
             onClick={handleExportPDF}
             title="Export High-Definition PDF Report with Logos"
-            style={{ 
-              display: 'flex', alignItems: 'center', gap: '0.5rem', 
-              padding: '0.55rem 1.1rem', background: 'var(--surface-bg)', color: '#ef4444', 
-              border: '1px solid #ef4444', borderRadius: '8px', cursor: 'pointer', 
-              fontWeight: '600', transition: 'all 0.2s ease', boxShadow: '0 1px 2px rgba(0,0,0,0.05)' 
+            style={{
+              display: 'flex', alignItems: 'center', gap: '0.5rem',
+              padding: '0.55rem 1.1rem', background: 'var(--surface-bg)', color: '#ef4444',
+              border: '1px solid #ef4444', borderRadius: '8px', cursor: 'pointer',
+              fontWeight: '600', transition: 'all 0.2s ease', boxShadow: '0 1px 2px rgba(0,0,0,0.05)'
             }}
           >
             <Download size={16} color="#ef4444" /> PDF
@@ -1474,7 +1384,7 @@ const Reports = () => {
           { name: 'Hygiene & Alerts Report', icon: <Sparkles size={18} /> },
           { name: 'Sensor Telemetry Logs', icon: <Activity size={18} /> }
         ].map(tab => (
-          <div 
+          <div
             key={tab.name}
             onClick={() => {
               if (activeTab !== tab.name) {
@@ -1484,9 +1394,9 @@ const Reports = () => {
                 setSearchTerm('');
               }
             }}
-            style={{ 
+            style={{
               display: 'flex', alignItems: 'center', gap: '0.5rem',
-              paddingBottom: '0.75rem', 
+              paddingBottom: '0.75rem',
               cursor: 'pointer',
               fontWeight: activeTab === tab.name ? '600' : '500',
               color: activeTab === tab.name ? '#3b82f6' : 'var(--text-secondary)',
@@ -1501,35 +1411,35 @@ const Reports = () => {
 
       {/* Filters Box */}
       <div className="no-print" style={{ background: 'var(--surface-bg)', border: '1px solid var(--border-color)', borderRadius: '12px', padding: '1.5rem', marginBottom: '2rem', boxShadow: '0 2px 4px rgba(0,0,0,0.02)' }}>
-        
+
         <div className="reports-filters-top" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 250px), 1fr))', gap: '1.5rem', marginBottom: '1.5rem' }}>
           <div>
             <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: '600', color: 'var(--text-secondary)', marginBottom: '0.5rem' }}>OMC</label>
             {(isOmcAdmin || isRoUser) ? (
-              <input 
-                type="text" 
-                readOnly 
-                value={assignedOmc?.name ? assignedOmc.name.toUpperCase() : (isRoUser ? 'HPCL' : 'IOCL')} 
-                style={{ 
-                  width: '100%', 
-                  padding: '0.75rem', 
-                  borderRadius: '6px', 
-                  border: '1px solid var(--border-color)', 
-                  background: 'var(--card-bg, rgba(243, 244, 246, 0.4))', 
-                  color: 'var(--text-primary)', 
+              <input
+                type="text"
+                readOnly
+                value={assignedOmc?.name ? assignedOmc.name.toUpperCase() : 'OMC'}
+                style={{
+                  width: '100%',
+                  padding: '0.75rem',
+                  borderRadius: '6px',
+                  border: '1px solid var(--border-color)',
+                  background: 'var(--card-bg, rgba(243, 244, 246, 0.4))',
+                  color: 'var(--text-primary)',
                   fontWeight: '600',
                   cursor: 'default',
                   outline: 'none',
                   boxSizing: 'border-box'
-                }} 
+                }}
               />
             ) : (
-              <select 
-                value={selectedClient} 
-                onChange={(e) => { 
-                  setSelectedClient(e.target.value); 
-                  setSelectedRo('All'); 
-                  setSelectedMachine('All'); 
+              <select
+                value={selectedClient}
+                onChange={(e) => {
+                  setSelectedClient(e.target.value);
+                  setSelectedRo('All');
+                  setSelectedMachine('All');
                 }}
                 style={{ width: '100%', padding: '0.75rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--surface-bg)', color: 'var(--text-primary)' }}
               >
@@ -1541,29 +1451,29 @@ const Reports = () => {
           <div>
             <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: '600', color: 'var(--text-secondary)', marginBottom: '0.5rem' }}>Petrol Pump (RO)</label>
             {isRoUser ? (
-              <input 
-                type="text" 
-                readOnly 
-                value={currentRoName || 'RO Location'} 
-                style={{ 
-                  width: '100%', 
-                  padding: '0.75rem', 
-                  borderRadius: '6px', 
-                  border: '1px solid var(--border-color)', 
-                  background: 'var(--card-bg, rgba(243, 244, 246, 0.4))', 
-                  color: 'var(--text-primary)', 
+              <input
+                type="text"
+                readOnly
+                value={currentRoName || 'RO Location'}
+                style={{
+                  width: '100%',
+                  padding: '0.75rem',
+                  borderRadius: '6px',
+                  border: '1px solid var(--border-color)',
+                  background: 'var(--card-bg, rgba(243, 244, 246, 0.4))',
+                  color: 'var(--text-primary)',
                   fontWeight: '600',
                   cursor: 'default',
                   outline: 'none',
                   boxSizing: 'border-box'
-                }} 
+                }}
               />
             ) : (
-              <select 
-                value={selectedRo} 
-                onChange={(e) => { 
-                  setSelectedRo(e.target.value); 
-                  setSelectedMachine('All'); 
+              <select
+                value={selectedRo}
+                onChange={(e) => {
+                  setSelectedRo(e.target.value);
+                  setSelectedMachine('All');
                 }}
                 style={{ width: '100%', padding: '0.75rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--surface-bg)', color: 'var(--text-primary)' }}
               >
@@ -1579,8 +1489,8 @@ const Reports = () => {
           </div>
           <div>
             <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: '600', color: 'var(--text-secondary)', marginBottom: '0.5rem' }}>Machine ID</label>
-            <select 
-              value={selectedMachine} 
+            <select
+              value={selectedMachine}
               onChange={(e) => {
                 setSelectedMachine(e.target.value);
               }}
@@ -1605,26 +1515,26 @@ const Reports = () => {
                 Financial Year
               </label>
               <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', color: filterType === 'Date Range' ? 'var(--text-primary)' : 'var(--text-secondary)', fontWeight: filterType === 'Date Range' ? '600' : 'normal' }}>
-                <input 
-                type="radio" 
-                name="filterType" 
-                checked={filterType === 'Date Range'} 
-                onChange={() => {
-                  setFilterType('Date Range');
-                  const todayStr = getTodayFormatted();
-                  setToDate(todayStr);
-                  setFromDate(prev => (prev && prev <= todayStr) ? prev : getPastDateFormatted(6));
-                }} 
-              />
-              Date Range
-            </label>
+                <input
+                  type="radio"
+                  name="filterType"
+                  checked={filterType === 'Date Range'}
+                  onChange={() => {
+                    setFilterType('Date Range');
+                    const todayStr = getTodayFormatted();
+                    setToDate(todayStr);
+                    setFromDate(prev => (prev && prev <= todayStr) ? prev : getPastDateFormatted(6));
+                  }}
+                />
+                Date Range
+              </label>
             </div>
           </div>
-          
+
           {filterType === 'Financial Year' ? (
             <div>
               <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: '600', color: 'var(--text-secondary)', marginBottom: '0.5rem' }}>Financial Year</label>
-              <select 
+              <select
                 value={financialYear}
                 onChange={(e) => setFinancialYear(e.target.value)}
                 style={{ width: '100%', padding: '0.75rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--surface-bg)', color: 'var(--text-primary)' }}
@@ -1640,11 +1550,11 @@ const Reports = () => {
                 <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: '600', color: 'var(--text-secondary)', marginBottom: '0.5rem' }}>From Date</label>
                 <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
                   <Calendar size={16} color="var(--text-secondary)" style={{ position: 'absolute', left: '0.85rem', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none', zIndex: 1 }} />
-                  <input 
-                    type="date" 
+                  <input
+                    type="date"
                     value={fromDate}
                     max={toDate && toDate <= getTodayFormatted() ? toDate : getTodayFormatted()}
-                    onClick={(e) => { try { e.target.showPicker && e.target.showPicker(); } catch (_) {} }}
+                    onClick={(e) => { try { e.target.showPicker && e.target.showPicker(); } catch (_) { } }}
                     onChange={(e) => {
                       const val = e.target.value;
                       const todayStr = getTodayFormatted();
@@ -1654,19 +1564,19 @@ const Reports = () => {
                         setToDate(val);
                       }
                     }}
-                    style={{ 
-                      width: '100%', 
+                    style={{
+                      width: '100%',
                       height: '42px',
                       boxSizing: 'border-box',
-                      padding: '0.65rem 1rem 0.65rem 2.4rem', 
-                      borderRadius: '6px', 
-                      border: '1px solid var(--border-color)', 
-                      background: 'var(--surface-bg)', 
-                      color: 'var(--text-primary)', 
-                      colorScheme: 'dark light', 
+                      padding: '0.65rem 1rem 0.65rem 2.4rem',
+                      borderRadius: '6px',
+                      border: '1px solid var(--border-color)',
+                      background: 'var(--surface-bg)',
+                      color: 'var(--text-primary)',
+                      colorScheme: 'dark light',
                       fontWeight: '600',
                       cursor: 'pointer'
-                    }} 
+                    }}
                   />
                 </div>
               </div>
@@ -1674,12 +1584,12 @@ const Reports = () => {
                 <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: '600', color: 'var(--text-secondary)', marginBottom: '0.5rem' }}>To Date</label>
                 <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
                   <Calendar size={16} color="var(--text-secondary)" style={{ position: 'absolute', left: '0.85rem', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none', zIndex: 1 }} />
-                  <input 
-                    type="date" 
+                  <input
+                    type="date"
                     value={toDate}
                     min={fromDate || undefined}
                     max={getTodayFormatted()}
-                    onClick={(e) => { try { e.target.showPicker && e.target.showPicker(); } catch (_) {} }}
+                    onClick={(e) => { try { e.target.showPicker && e.target.showPicker(); } catch (_) { } }}
                     onChange={(e) => {
                       const val = e.target.value;
                       const todayStr = getTodayFormatted();
@@ -1689,19 +1599,19 @@ const Reports = () => {
                         setFromDate(val);
                       }
                     }}
-                    style={{ 
-                      width: '100%', 
+                    style={{
+                      width: '100%',
                       height: '42px',
                       boxSizing: 'border-box',
-                      padding: '0.65rem 1rem 0.65rem 2.4rem', 
-                      borderRadius: '6px', 
-                      border: '1px solid var(--border-color)', 
-                      background: 'var(--surface-bg)', 
-                      color: 'var(--text-primary)', 
-                      colorScheme: 'dark light', 
+                      padding: '0.65rem 1rem 0.65rem 2.4rem',
+                      borderRadius: '6px',
+                      border: '1px solid var(--border-color)',
+                      background: 'var(--surface-bg)',
+                      color: 'var(--text-primary)',
+                      colorScheme: 'dark light',
                       fontWeight: '600',
                       cursor: 'pointer'
-                    }} 
+                    }}
                   />
                 </div>
               </div>
@@ -1709,7 +1619,7 @@ const Reports = () => {
           )}
 
           <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-            <button 
+            <button
               onClick={handleApplyFilter}
               disabled={isApplying}
               style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', width: '100%', padding: '0.75rem', background: '#8b5cf6', color: 'white', border: 'none', borderRadius: '6px', cursor: isApplying ? 'wait' : 'pointer', fontWeight: '600', transition: 'all 0.2s', opacity: isApplying ? 0.75 : 1 }}
@@ -1723,11 +1633,11 @@ const Reports = () => {
 
       {/* 4-Card Pro KPI Summary for Sensor Telemetry Logs */}
       {activeTab === 'Sensor Telemetry Logs' && sensorStats && (
-        <div className="no-print stat-cards-grid" style={{ 
-          display: 'grid', 
-          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', 
-          gap: '1rem', 
-          marginBottom: '1.5rem' 
+        <div className="no-print stat-cards-grid" style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))',
+          gap: '1rem',
+          marginBottom: '1.5rem'
         }}>
           <div style={{ background: 'var(--surface-bg)', borderRadius: '12px', border: '1px solid var(--border-color)', padding: '1rem 1.25rem', boxShadow: '0 2px 4px rgba(0,0,0,0.02)', display: 'flex', alignItems: 'center', gap: '1rem' }}>
             <div style={{ width: '44px', height: '44px', borderRadius: '10px', background: 'rgba(239, 68, 68, 0.1)', color: '#dc2626', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
@@ -1735,7 +1645,7 @@ const Reports = () => {
             </div>
             <div>
               <div style={{ fontSize: '0.78rem', fontWeight: '600', color: 'var(--text-secondary)', textTransform: 'uppercase' }}>Day Avg Temperature</div>
-              <div style={{ fontSize: '1.35rem', fontWeight: '800', color: 'var(--text-primary)' }}>{sensorStats.avgTemp}°C</div>
+              <div style={{ fontSize: '1.35rem', fontWeight: '800', color: 'var(--text-primary)' }}>{sensorStats.avgTemp === '—' ? '—' : `${sensorStats.avgTemp}°C`}</div>
               <div style={{ fontSize: '0.72rem', color: '#059669', fontWeight: '600' }}>● Ambient Baseline Range</div>
             </div>
           </div>
@@ -1746,7 +1656,7 @@ const Reports = () => {
             </div>
             <div>
               <div style={{ fontSize: '0.78rem', fontWeight: '600', color: 'var(--text-secondary)', textTransform: 'uppercase' }}>Day Avg Humidity</div>
-              <div style={{ fontSize: '1.35rem', fontWeight: '800', color: 'var(--text-primary)' }}>{sensorStats.avgHum}%</div>
+              <div style={{ fontSize: '1.35rem', fontWeight: '800', color: 'var(--text-primary)' }}>{sensorStats.avgHum === '—' ? '—' : `${sensorStats.avgHum}%`}</div>
               <div style={{ fontSize: '0.72rem', color: '#0284c7', fontWeight: '600' }}>● Relative Humidity Normal</div>
             </div>
           </div>
@@ -1757,7 +1667,7 @@ const Reports = () => {
             </div>
             <div>
               <div style={{ fontSize: '0.78rem', fontWeight: '600', color: 'var(--text-secondary)', textTransform: 'uppercase' }}>Avg VOC Odour</div>
-              <div style={{ fontSize: '1.35rem', fontWeight: '800', color: 'var(--text-primary)' }}>{sensorStats.avgVoc} PPM</div>
+              <div style={{ fontSize: '1.35rem', fontWeight: '800', color: 'var(--text-primary)' }}>{sensorStats.avgVoc === '—' ? '—' : `${sensorStats.avgVoc} PPM`}</div>
               <div style={{ fontSize: '0.72rem', color: '#059669', fontWeight: '600' }}>● Fresh & Ventilated</div>
             </div>
           </div>
@@ -1779,11 +1689,11 @@ const Reports = () => {
 
       {/* 4-Card Pro KPI Summary for Hygiene & Alerts Report */}
       {activeTab === 'Hygiene & Alerts Report' && isFilterApplied && hygieneAlertStats && (
-        <div className="no-print stat-cards-grid" style={{ 
-          display: 'grid', 
-          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', 
-          gap: '1rem', 
-          marginBottom: '1.5rem' 
+        <div className="no-print stat-cards-grid" style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))',
+          gap: '1rem',
+          marginBottom: '1.5rem'
         }}>
           <div style={{ background: 'var(--surface-bg)', borderRadius: '12px', border: '1px solid var(--border-color)', padding: '1rem 1.25rem', boxShadow: '0 2px 4px rgba(0,0,0,0.02)', display: 'flex', alignItems: 'center', gap: '1rem' }}>
             <div style={{ width: '44px', height: '44px', borderRadius: '10px', background: 'rgba(139, 92, 246, 0.12)', color: '#8b5cf6', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
@@ -1838,26 +1748,26 @@ const Reports = () => {
         {/* Live Search Bar */}
         <div style={{ position: 'relative', width: '320px', maxWidth: '100%' }}>
           <Search size={18} color="var(--text-secondary)" style={{ position: 'absolute', left: '1rem', top: '50%', transform: 'translateY(-50%)' }} />
-          <input 
-            type="text" 
+          <input
+            type="text"
             value={searchTerm}
             disabled={!isFilterApplied}
             onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder={isFilterApplied ? (activeTab === 'Sensor Telemetry Logs' ? "Search by Machine, Temp, Gas, RO..." : "Search by Machine, RO, Date...") : "Apply filter above to view and search records..."} 
+            placeholder={isFilterApplied ? (activeTab === 'Sensor Telemetry Logs' ? "Search by Machine, Temp, Gas, RO..." : "Search by Machine, RO, Date...") : "Apply filter above to view and search records..."}
             autoComplete="off"
-            style={{ 
-              width: '100%', 
-              padding: '0.65rem 2.5rem 0.65rem 2.8rem', 
-              borderRadius: '8px', 
-              border: '1px solid var(--border-color)', 
-              backgroundColor: !isFilterApplied ? 'rgba(0,0,0,0.03)' : 'var(--surface-bg)', 
-              color: 'var(--text-primary)', 
+            style={{
+              width: '100%',
+              padding: '0.65rem 2.5rem 0.65rem 2.8rem',
+              borderRadius: '8px',
+              border: '1px solid var(--border-color)',
+              backgroundColor: !isFilterApplied ? 'rgba(0,0,0,0.03)' : 'var(--surface-bg)',
+              color: 'var(--text-primary)',
               outline: 'none',
               fontSize: '0.875rem',
               boxShadow: '0 1px 2px rgba(0,0,0,0.03)',
               cursor: !isFilterApplied ? 'not-allowed' : 'text',
               opacity: !isFilterApplied ? 0.7 : 1
-            }} 
+            }}
           />
           {searchTerm && (
             <button
@@ -1941,420 +1851,430 @@ const Reports = () => {
       {/* Data Table */}
       <div style={{ background: 'var(--surface-bg)', borderRadius: '12px', border: '1px solid var(--border-color)', overflow: 'hidden', boxShadow: '0 4px 6px -1px rgba(0,0,0,0.02)' }}>
         <div className="table-scroll-wrap">
-        <table style={{ width: '100%', minWidth: activeTab === 'Sensor Telemetry Logs' ? '920px' : '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
-          <thead>
-            <tr style={{ borderBottom: '1px solid var(--border-color)', fontSize: '0.75rem', color: 'var(--text-secondary)', textTransform: 'uppercase', backgroundColor: 'rgba(0,0,0,0.02)' }}>
-              <th style={{ padding: '0.8rem 0.85rem', fontWeight: '700' }}>MACHINE ID</th>
-              <th style={{ padding: '0.8rem 0.85rem', fontWeight: '700', minWidth: '120px', whiteSpace: 'nowrap' }}>
-                {activeTab === 'Hygiene & Alerts Report' ? 'DATE & TIME' : 'DATE'}
-              </th>
-              {isSuperAdmin && (
-                <th style={{ padding: '0.8rem 0.65rem', fontWeight: '700' }}>OMC</th>
-              )}
-              <th style={{ padding: '0.8rem 0.85rem', fontWeight: '700' }}>
-                {activeTab === 'Hygiene & Alerts Report' ? 'RO NAME' : 'RO'}
-              </th>
-              {activeTab === 'Sensor Telemetry Logs' ? (
-                <>
-                  <th style={{ padding: '0.8rem 0.45rem', fontWeight: '700', textAlign: 'center', whiteSpace: 'nowrap' }}>
-                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                      <Thermometer size={13} color="#ea580c" />
-                      <span>TEMP (°C)</span>
-                    </div>
+          <table style={{ width: '100%', minWidth: activeTab === 'Sensor Telemetry Logs' ? '920px' : '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
+            <thead>
+              <tr style={{ borderBottom: '1px solid var(--border-color)', fontSize: '0.75rem', color: 'var(--text-secondary)', textTransform: 'uppercase', backgroundColor: 'rgba(0,0,0,0.02)' }}>
+                <th style={{ padding: '0.8rem 0.85rem', fontWeight: '700' }}>MACHINE ID</th>
+                <th style={{ padding: '0.8rem 0.85rem', fontWeight: '700', minWidth: '120px', whiteSpace: 'nowrap' }}>
+                  {activeTab === 'Hygiene & Alerts Report' ? 'DATE & TIME' : 'DATE'}
+                </th>
+                {isSuperAdmin && (
+                  <th style={{ padding: '0.8rem 0.65rem', fontWeight: '700' }}>OMC</th>
+                )}
+                {!isRoUser && (
+                  <th style={{ padding: '0.8rem 0.85rem', fontWeight: '700' }}>
+                    {activeTab === 'Hygiene & Alerts Report' ? 'RO NAME' : 'RO'}
                   </th>
-                  <th style={{ padding: '0.8rem 0.45rem', fontWeight: '700', textAlign: 'center', whiteSpace: 'nowrap' }}>
-                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                      <CloudRain size={13} color="#0284c7" />
-                      <span>HUMIDITY (%)</span>
-                    </div>
-                  </th>
-                  <th style={{ padding: '0.8rem 0.45rem', fontWeight: '700', textAlign: 'center', whiteSpace: 'nowrap' }}>
-                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                      <Wind size={13} color="#7c3aed" />
-                      <span>VOC (PPM)</span>
-                    </div>
-                  </th>
-                  <th style={{ padding: '0.8rem 0.45rem', fontWeight: '700', textAlign: 'center', whiteSpace: 'nowrap' }}>
-                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                      <Gauge size={13} color="#0d9488" />
-                      <span>NH3 (PPM)</span>
-                    </div>
-                  </th>
-                  <th style={{ padding: '0.8rem 0.45rem', fontWeight: '700', textAlign: 'center', whiteSpace: 'nowrap' }}>
-                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                      <AlertTriangle size={13} color="#4f46e5" />
-                      <span>H2S (PPM)</span>
-                    </div>
-                  </th>
-                  <th style={{ padding: '0.8rem 0.45rem', fontWeight: '700', textAlign: 'center', whiteSpace: 'nowrap' }}>
-                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                      <Flame size={13} color="#ef4444" />
-                      <span>SMOKE (PPM)</span>
-                    </div>
-                  </th>
-                  <th style={{ padding: '0.8rem 0.45rem', fontWeight: '700', textAlign: 'center', whiteSpace: 'nowrap' }}>
-                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                      <Droplets size={13} color="#0ea5e9" />
-                      <span>WATER LEVEL</span>
-                    </div>
-                  </th>
-                </>
-              ) : (
-                <>
-                  {activeTab === 'Hygiene & Alerts Report' && (
-                    <>
-                      <th style={{ padding: '0.85rem 1.25rem', fontWeight: '700', textAlign: 'center' }}>STATUS</th>
-                      <th style={{ padding: '0.85rem 1.25rem', fontWeight: '700', textAlign: 'center' }}>SEVERITY</th>
-                    </>
-                  )}
-                  <th style={{ padding: '0.85rem 1.25rem', fontWeight: '700' }}>
-                    {activeTab === 'Usage Analytics' ? 'MACHINE USAGE (VISITS)' : 'SENSOR ALERT'}
-                  </th>
-                </>
-              )}
-            </tr>
-          </thead>
-          <tbody className="screen-table-body">
-            {!isFilterApplied ? (
-              <tr>
-                <td colSpan={activeTab === 'Sensor Telemetry Logs' ? (isSuperAdmin ? 11 : 10) : (isSuperAdmin ? (activeTab === "Hygiene & Alerts Report" ? 7 : 5) : (activeTab === "Hygiene & Alerts Report" ? 6 : 4))} style={{ padding: '5rem 2rem', textAlign: 'center' }}>
-                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '0.85rem' }}>
-                    <div style={{ 
-                      width: '64px', 
-                      height: '64px', 
-                      borderRadius: '50%', 
-                      backgroundColor: 'rgba(139, 92, 246, 0.12)', 
-                      display: 'flex', 
-                      alignItems: 'center', 
-                      justifyContent: 'center', 
-                      color: '#8b5cf6' 
-                    }}>
-                      <Filter size={30} />
-                    </div>
-                    <div style={{ fontSize: '1.15rem', fontWeight: '700', color: 'var(--text-primary)' }}>
-                      No Data Displayed Yet
-                    </div>
-                    <p style={{ margin: 0, fontSize: '0.9rem', color: 'var(--text-secondary)', maxWidth: '420px', lineHeight: '1.5' }}>
-                      Please configure your filters above and click <span style={{ color: '#8b5cf6', fontWeight: '700' }}>"Apply Filter"</span> to generate the {activeTab} data.
-                    </p>
-                  </div>
-                </td>
+                )}
+                {activeTab === 'Sensor Telemetry Logs' ? (
+                  <>
+                    <th style={{ padding: '0.8rem 0.45rem', fontWeight: '700', textAlign: 'center', whiteSpace: 'nowrap' }}>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                        <Thermometer size={13} color="#ea580c" />
+                        <span>TEMP (°C)</span>
+                      </div>
+                    </th>
+                    <th style={{ padding: '0.8rem 0.45rem', fontWeight: '700', textAlign: 'center', whiteSpace: 'nowrap' }}>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                        <CloudRain size={13} color="#0284c7" />
+                        <span>HUMIDITY (%)</span>
+                      </div>
+                    </th>
+                    <th style={{ padding: '0.8rem 0.45rem', fontWeight: '700', textAlign: 'center', whiteSpace: 'nowrap' }}>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                        <Wind size={13} color="#7c3aed" />
+                        <span>VOC (PPM)</span>
+                      </div>
+                    </th>
+                    <th style={{ padding: '0.8rem 0.45rem', fontWeight: '700', textAlign: 'center', whiteSpace: 'nowrap' }}>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                        <Gauge size={13} color="#0d9488" />
+                        <span>NH3 (PPM)</span>
+                      </div>
+                    </th>
+                    <th style={{ padding: '0.8rem 0.45rem', fontWeight: '700', textAlign: 'center', whiteSpace: 'nowrap' }}>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                        <AlertTriangle size={13} color="#4f46e5" />
+                        <span>H2S (PPM)</span>
+                      </div>
+                    </th>
+                    <th style={{ padding: '0.8rem 0.45rem', fontWeight: '700', textAlign: 'center', whiteSpace: 'nowrap' }}>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                        <Flame size={13} color="#ef4444" />
+                        <span>SMOKE (PPM)</span>
+                      </div>
+                    </th>
+                    <th style={{ padding: '0.8rem 0.45rem', fontWeight: '700', textAlign: 'center', whiteSpace: 'nowrap' }}>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                        <Droplets size={13} color="#0ea5e9" />
+                        <span>WATER LEVEL</span>
+                      </div>
+                    </th>
+                  </>
+                ) : (
+                  <>
+                    {activeTab === 'Hygiene & Alerts Report' && (
+                      <>
+                        <th style={{ padding: '0.85rem 1.25rem', fontWeight: '700', textAlign: 'center' }}>STATUS</th>
+                        <th style={{ padding: '0.85rem 1.25rem', fontWeight: '700', textAlign: 'center' }}>SEVERITY</th>
+                      </>
+                    )}
+                    <th style={{ padding: '0.85rem 1.25rem', fontWeight: '700' }}>
+                      {activeTab === 'Usage Analytics' ? 'MACHINE USAGE (VISITS)' : 'SENSOR ALERT'}
+                    </th>
+                  </>
+                )}
               </tr>
-            ) : paginatedData.length > 0 ? (
-              paginatedData.map((row, idx) => {
-                const dateInfo = formatDateDisplay(row.date, row.time, row.day);
-                const rowKey = row.id || `${row.machineId}_${row.date}_${idx}`;
-                const isExpanded = expandedRowId === rowKey;
-                const isToday = row.date === getTodayFormatted() || String(row.date).includes(getTodayFormatted());
+            </thead>
+            <tbody className="screen-table-body">
+              {!isFilterApplied ? (
+                <tr>
+                  <td colSpan={activeTab === 'Sensor Telemetry Logs' ? (isSuperAdmin ? 11 : (isRoUser ? 9 : 10)) : (isSuperAdmin ? (activeTab === "Hygiene & Alerts Report" ? 7 : 5) : (isRoUser ? (activeTab === "Hygiene & Alerts Report" ? 5 : 3) : (activeTab === "Hygiene & Alerts Report" ? 6 : 4)))} style={{ padding: '5rem 2rem', textAlign: 'center' }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '0.85rem' }}>
+                      <div style={{
+                        width: '64px',
+                        height: '64px',
+                        borderRadius: '50%',
+                        backgroundColor: 'rgba(139, 92, 246, 0.12)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        color: '#8b5cf6'
+                      }}>
+                        <Filter size={30} />
+                      </div>
+                      <div style={{ fontSize: '1.15rem', fontWeight: '700', color: 'var(--text-primary)' }}>
+                        No Data Displayed Yet
+                      </div>
+                      <p style={{ margin: 0, fontSize: '0.9rem', color: 'var(--text-secondary)', maxWidth: '420px', lineHeight: '1.5' }}>
+                        Please configure your filters above and click <span style={{ color: '#8b5cf6', fontWeight: '700' }}>"Apply Filter"</span> to generate the {activeTab} data.
+                      </p>
+                    </div>
+                  </td>
+                </tr>
+              ) : paginatedData.length > 0 ? (
+                paginatedData.map((row, idx) => {
+                  const dateInfo = formatDateDisplay(row.date, row.time, row.day);
+                  const rowKey = row.id || `${row.machineId}_${row.date}_${idx}`;
+                  const isExpanded = expandedRowId === rowKey;
+                  const isToday = row.date === getTodayFormatted() || String(row.date).includes(getTodayFormatted());
 
-                return (
-                  <React.Fragment key={rowKey}>
-                    <tr 
-                      className="report-row" 
-                      style={{ 
-                        borderBottom: '1px solid var(--border-color)', 
-                        transition: 'background 0.15s ease',
-                        backgroundColor: (activeTab === 'Hygiene & Alerts Report' && row.status !== 'Resolved') 
-                          ? ((row.val2 === 'Danger' || row.val2 === 'Critical' || row.val2 === 'High' || row.severity === 'Danger') 
-                              ? 'rgba(239, 68, 68, 0.04)' 
-                              : 'rgba(59, 130, 246, 0.04)') 
-                          : 'transparent'
-                      }}
-                    >
-                      <td style={{ padding: '0.75rem 0.85rem', color: '#8b5cf6', fontWeight: '700', fontSize: '0.9rem' }}>
-                        {row.machineId}
-                      </td>
-                      <td style={{ padding: '0.75rem 0.85rem', color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
-                        {activeTab === 'Hygiene & Alerts Report' && dateInfo.sub ? (
-                          <div style={{ display: 'flex', flexDirection: 'column' }}>
+                  return (
+                    <React.Fragment key={rowKey}>
+                      <tr
+                        className="report-row"
+                        style={{
+                          borderBottom: '1px solid var(--border-color)',
+                          transition: 'background 0.15s ease',
+                          backgroundColor: (activeTab === 'Hygiene & Alerts Report' && row.status !== 'Resolved')
+                            ? ((row.val2 === 'Danger' || row.val2 === 'Critical' || row.val2 === 'High' || row.severity === 'Danger')
+                              ? 'rgba(239, 68, 68, 0.04)'
+                              : 'rgba(59, 130, 246, 0.04)')
+                            : 'transparent'
+                        }}
+                      >
+                        <td style={{ padding: '0.75rem 0.85rem', color: '#8b5cf6', fontWeight: '700', fontSize: '0.9rem' }}>
+                          {row.machineId}
+                        </td>
+                        <td style={{ padding: '0.75rem 0.85rem', color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                          {activeTab === 'Hygiene & Alerts Report' && dateInfo.sub ? (
+                            <div style={{ display: 'flex', flexDirection: 'column' }}>
+                              <span style={{ fontWeight: '600', color: 'var(--text-primary)', fontSize: '0.875rem', whiteSpace: 'nowrap' }}>
+                                {dateInfo.formatted}
+                              </span>
+                              <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
+                                {dateInfo.sub}
+                              </span>
+                            </div>
+                          ) : (
                             <span style={{ fontWeight: '600', color: 'var(--text-primary)', fontSize: '0.875rem', whiteSpace: 'nowrap' }}>
                               {dateInfo.formatted}
                             </span>
-                            <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
-                              {dateInfo.sub}
+                          )}
+                        </td>
+                        {isSuperAdmin && (
+                          <td style={{ padding: '0.75rem 0.65rem' }}>
+                            <span style={{
+                              padding: '0.25rem 0.65rem',
+                              borderRadius: '6px',
+                              background: 'rgba(59, 130, 246, 0.1)',
+                              color: '#3b82f6',
+                              fontSize: '0.8rem',
+                              fontWeight: '700'
+                            }}>
+                              {row.omcName || getOmcName(row.ro_id, row)}
                             </span>
+                          </td>
+                        )}
+                        {!isRoUser && (
+                          <td style={{ padding: '0.75rem 0.85rem' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                              <Fuel size={15} style={{ color: '#0ea5e9', flexShrink: 0 }} />
+                              <span style={{ fontWeight: '600', color: 'var(--text-primary)', fontSize: '0.9rem' }}>
+                                {row.roName}
+                              </span>
+                            </div>
+                          </td>
+                        )}
+                        {activeTab === 'Sensor Telemetry Logs' ? (
+                          <>
+                            <td style={{ padding: '0.55rem 0.25rem', textAlign: 'center' }}>
+                              {renderAestheticSensorCell(row.tempAvg, row.tempMin, row.tempMax, '°C', 'temp')}
+                            </td>
+                            <td style={{ padding: '0.55rem 0.25rem', textAlign: 'center' }}>
+                              {renderAestheticSensorCell(row.humidityAvg, row.humidityMin, row.humidityMax, '%', 'humidity')}
+                            </td>
+                            <td style={{ padding: '0.55rem 0.25rem', textAlign: 'center' }}>
+                              {renderAestheticSensorCell(row.vocAvg, row.vocMin, row.vocMax, ' ppm', 'voc')}
+                            </td>
+                            <td style={{ padding: '0.55rem 0.25rem', textAlign: 'center' }}>
+                              {renderAestheticSensorCell(row.nh3Avg, row.nh3Min, row.nh3Max, ' ppm', 'nh3')}
+                            </td>
+                            <td style={{ padding: '0.55rem 0.25rem', textAlign: 'center' }}>
+                              {renderAestheticSensorCell(row.h2sAvg, row.h2sMin, row.h2sMax, ' ppm', 'h2s')}
+                            </td>
+                            <td style={{ padding: '0.55rem 0.25rem', textAlign: 'center' }}>
+                              {renderAestheticSensorCell(row.smokeAvg, row.smokeMin, row.smokeMax, ' ppm', 'smoke')}
+                            </td>
+                            <td style={{ padding: '0.55rem 0.25rem', textAlign: 'center' }}>
+                              {(() => {
+                                if (row.waterAvg == null) return <span>—</span>;
+                                const isLow = row.waterAvg <= 20 || String(row.water || '').toLowerCase() === 'low' || row.water === 0;
+                                return (
+                                  <span style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '4px',
+                                    padding: '0.2rem 0.55rem',
+                                    borderRadius: '6px',
+                                    fontWeight: '700',
+                                    fontSize: '0.78rem',
+                                    backgroundColor: isLow ? 'rgba(239, 68, 68, 0.12)' : 'rgba(16, 185, 129, 0.12)',
+                                    color: isLow ? '#dc2626' : '#059669',
+                                    border: `1px solid ${isLow ? 'rgba(239, 68, 68, 0.3)' : 'rgba(16, 185, 129, 0.3)'}`
+                                  }}>
+                                    <Droplets size={11} />
+                                    {isLow ? 'Low' : 'Normal'}
+                                  </span>
+                                );
+                              })()}
+                            </td>
+                          </>
+                        ) : (
+                          <>
+                            {activeTab === 'Hygiene & Alerts Report' && (
+                              <>
+                                <td style={{ padding: '0.75rem 1.25rem', textAlign: 'center' }}>
+                                  {row.status === 'Resolved' ? (
+                                    <span style={{
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      gap: '4px',
+                                      padding: '0.25rem 0.65rem',
+                                      borderRadius: '999px',
+                                      fontSize: '0.75rem',
+                                      fontWeight: '700',
+                                      backgroundColor: 'rgba(16, 185, 129, 0.12)',
+                                      color: '#10b981',
+                                      border: '1px solid rgba(16, 185, 129, 0.3)'
+                                    }}>
+                                      <CheckCircle2 size={12} />
+                                      Resolved
+                                    </span>
+                                  ) : (
+                                    <span style={{
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      gap: '5px',
+                                      padding: '0.25rem 0.65rem',
+                                      borderRadius: '999px',
+                                      fontSize: '0.75rem',
+                                      fontWeight: '700',
+                                      backgroundColor: 'rgba(239, 68, 68, 0.12)',
+                                      color: '#ef4444',
+                                      border: '1px solid rgba(239, 68, 68, 0.3)'
+                                    }}>
+                                      <span style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: '#ef4444', display: 'inline-block', boxShadow: '0 0 6px #ef4444' }}></span>
+                                      Active
+                                    </span>
+                                  )}
+                                </td>
+                                <td style={{ padding: '0.75rem 1.25rem', textAlign: 'center' }}>
+                                  {(() => {
+                                    const sev = row.val2 || row.severity || 'Low';
+                                    const sevColor = (sev === 'Danger' || sev === 'Critical' || sev === 'High') ? '#ef4444' :
+                                      (sev === 'Medium' || sev === 'Warning') ? '#f59e0b' : '#3b82f6';
+                                    return (
+                                      <span style={{
+                                        padding: '0.25rem 0.65rem',
+                                        borderRadius: '999px',
+                                        background: `${sevColor}18`,
+                                        color: sevColor,
+                                        border: `1px solid ${sevColor}33`,
+                                        fontWeight: '700',
+                                        fontSize: '0.75rem',
+                                        display: 'inline-block'
+                                      }}>
+                                        {sev}
+                                      </span>
+                                    );
+                                  })()}
+                                </td>
+                              </>
+                            )}
+                            <td style={{ padding: '0.75rem 1.25rem', color: 'var(--text-primary)', fontWeight: '600' }}>
+                              {activeTab === 'Usage Analytics' ? (
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                  <span style={{
+                                    padding: '2px 8px',
+                                    borderRadius: '12px',
+                                    background: row.val1 >= 40 ? 'rgba(16, 185, 129, 0.15)' : 'rgba(59, 130, 246, 0.12)',
+                                    color: row.val1 >= 40 ? '#059669' : '#2563eb',
+                                    fontSize: '0.85rem'
+                                  }}>
+                                    {row.val1} visits
+                                  </span>
+                                </div>
+                              ) : (
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                  {renderAlertIcon(row.type || row.val2)}
+                                  <span style={{ color: 'var(--text-primary)', fontSize: '0.875rem' }}>{row.val1}</span>
+                                </div>
+                              )}
+                            </td>
+                          </>
+                        )}
+                      </tr>
+                    </React.Fragment>
+                  );
+                })
+              ) : (
+                <tr>
+                  <td colSpan={activeTab === 'Sensor Telemetry Logs' ? (isSuperAdmin ? 11 : (isRoUser ? 9 : 10)) : (isSuperAdmin ? (activeTab === "Hygiene & Alerts Report" ? 7 : 5) : (isRoUser ? (activeTab === "Hygiene & Alerts Report" ? 5 : 3) : (activeTab === "Hygiene & Alerts Report" ? 6 : 4)))} style={{ padding: '4rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
+                    {searchTerm.trim() ? `No matching records found for "${searchTerm}".` : 'No records found for the selected filters.'}
+                  </td>
+                </tr>
+              )}
+            </tbody>
+
+            {/* Full dataset rendered specifically for @media print (All PDF/Print Data) */}
+            <tbody className="print-only-table">
+              {isFilterApplied && displayedData.length > 0 ? (
+                displayedData.map((row, idx) => {
+                  const dateInfo = formatDateDisplay(row.date, row.time, row.day);
+                  return (
+                    <tr key={`print-${idx}`} style={{ borderBottom: '1px solid #cbd5e1' }}>
+                      <td style={{ padding: '8px 12px', color: '#1e293b', fontWeight: '700', fontSize: '9pt' }}>
+                        {row.machineId}
+                      </td>
+                      <td style={{ padding: '8px 12px', color: '#334155', fontSize: '9pt' }}>
+                        {activeTab === 'Hygiene & Alerts Report' && dateInfo.sub ? (
+                          <div>
+                            <b>{dateInfo.formatted}</b>
+                            <div style={{ fontSize: '7.5pt', color: '#64748b' }}>{dateInfo.sub}</div>
                           </div>
                         ) : (
-                          <span style={{ fontWeight: '600', color: 'var(--text-primary)', fontSize: '0.875rem', whiteSpace: 'nowrap' }}>
-                            {dateInfo.formatted}
-                          </span>
+                          dateInfo.formatted
                         )}
                       </td>
                       {isSuperAdmin && (
-                        <td style={{ padding: '0.75rem 0.65rem' }}>
-                          <span style={{ 
-                            padding: '0.25rem 0.65rem', 
-                            borderRadius: '6px', 
-                            background: 'rgba(59, 130, 246, 0.1)', 
-                            color: '#3b82f6', 
-                            fontSize: '0.8rem', 
-                            fontWeight: '700' 
-                          }}>
-                            {row.omcName || getOmcName(row.ro_id, row)}
-                          </span>
+                        <td style={{ padding: '8px 12px', color: '#1e293b', fontWeight: '700', fontSize: '9pt' }}>
+                          {row.omcName || getOmcName(row.ro_id, row)}
                         </td>
                       )}
-                      <td style={{ padding: '0.75rem 0.85rem' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                          <Fuel size={15} style={{ color: '#0ea5e9', flexShrink: 0 }} />
-                          <span style={{ fontWeight: '600', color: 'var(--text-primary)', fontSize: '0.9rem' }}>
-                            {row.roName}
-                          </span>
-                        </div>
-                      </td>
+                      {!isRoUser && (
+                        <td style={{ padding: '8px 12px', color: '#334155', fontSize: '9pt' }}>
+                          {row.roName}
+                        </td>
+                      )}
                       {activeTab === 'Sensor Telemetry Logs' ? (
                         <>
-                          <td style={{ padding: '0.55rem 0.25rem', textAlign: 'center' }}>
-                            {renderAestheticSensorCell(row.tempAvg, row.tempMin, row.tempMax, '°C', 'temp')}
+                          <td style={{ padding: '8px 8px', fontSize: '8.5pt', textAlign: 'center', color: '#1e293b' }}>
+                            <b>{row.tempAvg == null ? '—' : `${row.tempAvg}°C`}</b><br /><span style={{ fontSize: '7pt', color: '#64748b' }}>{row.tempMin ?? '—'}-{row.tempMax ?? '—'}</span>
                           </td>
-                          <td style={{ padding: '0.55rem 0.25rem', textAlign: 'center' }}>
-                            {renderAestheticSensorCell(row.humidityAvg, row.humidityMin, row.humidityMax, '%', 'humidity')}
+                          <td style={{ padding: '8px 8px', fontSize: '8.5pt', textAlign: 'center', color: '#1e293b' }}>
+                            <b>{row.humidityAvg == null ? '—' : `${row.humidityAvg}%`}</b><br /><span style={{ fontSize: '7pt', color: '#64748b' }}>{row.humidityMin ?? '—'}-{row.humidityMax ?? '—'}</span>
                           </td>
-                          <td style={{ padding: '0.55rem 0.25rem', textAlign: 'center' }}>
-                            {renderAestheticSensorCell(row.vocAvg, row.vocMin, row.vocMax, ' ppm', 'voc')}
+                          <td style={{ padding: '8px 8px', fontSize: '8.5pt', textAlign: 'center', color: '#1e293b' }}>
+                            <b>{row.vocAvg == null ? '—' : `${row.vocAvg} ppm`}</b><br /><span style={{ fontSize: '7pt', color: '#64748b' }}>{row.vocMin ?? '—'}-{row.vocMax ?? '—'}</span>
                           </td>
-                          <td style={{ padding: '0.55rem 0.25rem', textAlign: 'center' }}>
-                            {renderAestheticSensorCell(row.nh3Avg, row.nh3Min, row.nh3Max, ' ppm', 'nh3')}
+                          <td style={{ padding: '8px 8px', fontSize: '8.5pt', textAlign: 'center', color: '#1e293b' }}>
+                            <b>{row.nh3Avg == null ? '—' : `${row.nh3Avg} ppm`}</b><br /><span style={{ fontSize: '7pt', color: '#64748b' }}>{row.nh3Min ?? '—'}-{row.nh3Max ?? '—'}</span>
                           </td>
-                          <td style={{ padding: '0.55rem 0.25rem', textAlign: 'center' }}>
-                            {renderAestheticSensorCell(row.h2sAvg, row.h2sMin, row.h2sMax, ' ppm', 'h2s')}
+                          <td style={{ padding: '8px 8px', fontSize: '8.5pt', textAlign: 'center', color: '#1e293b' }}>
+                            <b>{row.h2sAvg == null ? '—' : `${row.h2sAvg} ppm`}</b><br /><span style={{ fontSize: '7pt', color: '#64748b' }}>{row.h2sMin ?? '—'}-{row.h2sMax ?? '—'}</span>
                           </td>
-                          <td style={{ padding: '0.55rem 0.25rem', textAlign: 'center' }}>
-                            {renderAestheticSensorCell(row.smokeAvg ?? 0, row.smokeMin ?? 0, row.smokeMax ?? 0, ' ppm', 'smoke')}
+                          <td style={{ padding: '8px 8px', fontSize: '8.5pt', textAlign: 'center', color: '#1e293b' }}>
+                            <b>{row.smokeAvg == null ? '—' : `${row.smokeAvg} ppm`}</b><br /><span style={{ fontSize: '7pt', color: '#64748b' }}>{row.smokeMin ?? '—'}-{row.smokeMax ?? '—'}</span>
                           </td>
-                          <td style={{ padding: '0.55rem 0.25rem', textAlign: 'center' }}>
-                            {(() => {
-                              const isLow = row.waterAvg <= 20 || String(row.water || '').toLowerCase() === 'low' || row.water === 0;
-                              return (
-                                <span style={{
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  gap: '4px',
-                                  padding: '0.2rem 0.55rem',
-                                  borderRadius: '6px',
-                                  fontWeight: '700',
-                                  fontSize: '0.78rem',
-                                  backgroundColor: isLow ? 'rgba(239, 68, 68, 0.12)' : 'rgba(16, 185, 129, 0.12)',
-                                  color: isLow ? '#dc2626' : '#059669',
-                                  border: `1px solid ${isLow ? 'rgba(239, 68, 68, 0.3)' : 'rgba(16, 185, 129, 0.3)'}`
-                                }}>
-                                  <Droplets size={11} />
-                                  {isLow ? 'Low' : 'Normal'}
-                                </span>
-                              );
-                            })()}
+                          <td style={{ padding: '8px 8px', fontSize: '8.5pt', textAlign: 'center', fontWeight: '700', color: row.waterAvg == null ? '#64748b' : ((row.waterAvg <= 20 || String(row.water || '').toLowerCase() === 'low' || row.water === 0) ? '#dc2626' : '#059669') }}>
+                            {row.waterAvg == null ? '—' : ((row.waterAvg <= 20 || String(row.water || '').toLowerCase() === 'low' || row.water === 0) ? 'Low' : 'Normal')}
                           </td>
+
                         </>
                       ) : (
                         <>
                           {activeTab === 'Hygiene & Alerts Report' && (
                             <>
-                              <td style={{ padding: '0.75rem 1.25rem', textAlign: 'center' }}>
-                                {row.status === 'Resolved' ? (
-                                  <span style={{
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    gap: '4px',
-                                    padding: '0.25rem 0.65rem',
-                                    borderRadius: '999px',
-                                    fontSize: '0.75rem',
-                                    fontWeight: '700',
-                                    backgroundColor: 'rgba(16, 185, 129, 0.12)',
-                                    color: '#10b981',
-                                    border: '1px solid rgba(16, 185, 129, 0.3)'
-                                  }}>
-                                    <CheckCircle2 size={12} />
-                                    Resolved
-                                  </span>
-                                ) : (
-                                  <span style={{
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    gap: '5px',
-                                    padding: '0.25rem 0.65rem',
-                                    borderRadius: '999px',
-                                    fontSize: '0.75rem',
-                                    fontWeight: '700',
-                                    backgroundColor: 'rgba(239, 68, 68, 0.12)',
-                                    color: '#ef4444',
-                                    border: '1px solid rgba(239, 68, 68, 0.3)'
-                                  }}>
-                                    <span style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: '#ef4444', display: 'inline-block', boxShadow: '0 0 6px #ef4444' }}></span>
-                                    Active
-                                  </span>
-                                )}
+                              <td style={{
+                                padding: '8px 12px',
+                                fontWeight: 'bold',
+                                fontSize: '9pt',
+                                textAlign: 'center',
+                                color: row.status === 'Resolved' ? '#059669' : '#dc2626'
+                              }}>
+                                {row.status === 'Resolved' ? 'Resolved' : 'Active'}
                               </td>
-                              <td style={{ padding: '0.75rem 1.25rem', textAlign: 'center' }}>
-                                {(() => {
-                                  const sev = row.val2 || row.severity || 'Low';
-                                  const sevColor = (sev === 'Danger' || sev === 'Critical' || sev === 'High') ? '#ef4444' :
-                                                   (sev === 'Medium' || sev === 'Warning') ? '#f59e0b' : '#3b82f6';
-                                  return (
-                                    <span style={{ 
-                                      padding: '0.25rem 0.65rem', 
-                                      borderRadius: '999px', 
-                                      background: `${sevColor}18`, 
-                                      color: sevColor,
-                                      border: `1px solid ${sevColor}33`,
-                                      fontWeight: '700', 
-                                      fontSize: '0.75rem',
-                                      display: 'inline-block'
-                                    }}>
-                                      {sev}
-                                    </span>
-                                  );
-                                })()}
+                              <td style={{
+                                padding: '8px 12px',
+                                color: (row.val2 === 'Danger' || row.val2 === 'High' || row.val2 === 'Critical') ? '#e11d48' : '#2563eb',
+                                fontWeight: 'bold',
+                                fontSize: '9pt',
+                                textAlign: 'center'
+                              }}>
+                                {row.val2 || row.severity || 'Low'}
                               </td>
                             </>
                           )}
-                          <td style={{ padding: '0.75rem 1.25rem', color: 'var(--text-primary)', fontWeight: '600' }}>
-                            {activeTab === 'Usage Analytics' ? (
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                                <span style={{ 
-                                  padding: '2px 8px', 
-                                  borderRadius: '12px', 
-                                  background: row.val1 >= 40 ? 'rgba(16, 185, 129, 0.15)' : 'rgba(59, 130, 246, 0.12)', 
-                                  color: row.val1 >= 40 ? '#059669' : '#2563eb',
-                                  fontSize: '0.85rem'
-                                }}>
-                                  {row.val1} visits
-                                </span>
-                              </div>
-                            ) : (
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                                {renderAlertIcon(row.type || row.val2)}
-                                <span style={{ color: 'var(--text-primary)', fontSize: '0.875rem' }}>{row.val1}</span>
-                              </div>
-                            )}
+                          <td style={{ padding: '8px 12px', color: '#1e293b', fontWeight: '600', fontSize: '9pt' }}>
+                            {activeTab === 'Usage Analytics' ? `${row.val1} visits` : row.val1}
                           </td>
                         </>
                       )}
                     </tr>
-                  </React.Fragment>
-                );
-              })
-            ) : (
-              <tr>
-                <td colSpan={activeTab === 'Sensor Telemetry Logs' ? (isSuperAdmin ? 11 : 10) : (isSuperAdmin ? (activeTab === "Hygiene & Alerts Report" ? 7 : 5) : (activeTab === "Hygiene & Alerts Report" ? 6 : 4))} style={{ padding: '4rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
-                  {searchTerm.trim() ? `No matching records found for "${searchTerm}".` : 'No records found for the selected filters.'}
-                </td>
-              </tr>
-            )}
-          </tbody>
-
-          {/* Full dataset rendered specifically for @media print (All PDF/Print Data) */}
-          <tbody className="print-only-table">
-            {isFilterApplied && displayedData.length > 0 ? (
-              displayedData.map((row, idx) => {
-                const dateInfo = formatDateDisplay(row.date, row.time, row.day);
-                return (
-                  <tr key={`print-${idx}`} style={{ borderBottom: '1px solid #cbd5e1' }}>
-                    <td style={{ padding: '8px 12px', color: '#1e293b', fontWeight: '700', fontSize: '9pt' }}>
-                      {row.machineId}
-                    </td>
-                    <td style={{ padding: '8px 12px', color: '#334155', fontSize: '9pt' }}>
-                      {activeTab === 'Hygiene & Alerts Report' && dateInfo.sub ? (
-                        <div>
-                          <b>{dateInfo.formatted}</b>
-                          <div style={{ fontSize: '7.5pt', color: '#64748b' }}>{dateInfo.sub}</div>
-                        </div>
-                      ) : (
-                        dateInfo.formatted
-                      )}
-                    </td>
-                    {isSuperAdmin && (
-                      <td style={{ padding: '8px 12px', color: '#1e293b', fontWeight: '700', fontSize: '9pt' }}>
-                        {row.omcName || getOmcName(row.ro_id, row)}
-                      </td>
-                    )}
-                    <td style={{ padding: '8px 12px', color: '#334155', fontSize: '9pt' }}>
-                      {row.roName}
-                    </td>
-                    {activeTab === 'Sensor Telemetry Logs' ? (
-                      <>
-                        <td style={{ padding: '8px 8px', fontSize: '8.5pt', textAlign: 'center', color: '#1e293b' }}>
-                          <b>{row.tempAvg}°C</b><br/><span style={{ fontSize: '7pt', color: '#64748b' }}>{row.tempMin}-{row.tempMax}</span>
-                        </td>
-                        <td style={{ padding: '8px 8px', fontSize: '8.5pt', textAlign: 'center', color: '#1e293b' }}>
-                          <b>{row.humidityAvg}%</b><br/><span style={{ fontSize: '7pt', color: '#64748b' }}>{row.humidityMin}-{row.humidityMax}</span>
-                        </td>
-                        <td style={{ padding: '8px 8px', fontSize: '8.5pt', textAlign: 'center', color: '#1e293b' }}>
-                          <b>{row.vocAvg} ppm</b><br/><span style={{ fontSize: '7pt', color: '#64748b' }}>{row.vocMin}-{row.vocMax}</span>
-                        </td>
-                        <td style={{ padding: '8px 8px', fontSize: '8.5pt', textAlign: 'center', color: '#1e293b' }}>
-                          <b>{row.nh3Avg} ppm</b><br/><span style={{ fontSize: '7pt', color: '#64748b' }}>{row.nh3Min}-{row.nh3Max}</span>
-                        </td>
-                        <td style={{ padding: '8px 8px', fontSize: '8.5pt', textAlign: 'center', color: '#1e293b' }}>
-                          <b>{row.h2sAvg} ppm</b><br/><span style={{ fontSize: '7pt', color: '#64748b' }}>{row.h2sMin}-{row.h2sMax}</span>
-                        </td>
-                        <td style={{ padding: '8px 8px', fontSize: '8.5pt', textAlign: 'center', color: '#1e293b' }}>
-                          <b>{row.smokeAvg ?? 0} ppm</b><br/><span style={{ fontSize: '7pt', color: '#64748b' }}>{row.smokeMin ?? 0}-{row.smokeMax ?? 0}</span>
-                        </td>
-                        
-                      </>
-                    ) : (
-                      <>
-                        {activeTab === 'Hygiene & Alerts Report' && (
-                          <>
-                            <td style={{ 
-                              padding: '8px 12px', 
-                              fontWeight: 'bold', 
-                              fontSize: '9pt', 
-                              textAlign: 'center',
-                              color: row.status === 'Resolved' ? '#059669' : '#dc2626'
-                            }}>
-                              {row.status === 'Resolved' ? 'Resolved' : 'Active'}
-                            </td>
-                            <td style={{ 
-                              padding: '8px 12px', 
-                              color: (row.val2 === 'Danger' || row.val2 === 'High' || row.val2 === 'Critical') ? '#e11d48' : '#2563eb', 
-                              fontWeight: 'bold', 
-                              fontSize: '9pt', 
-                              textAlign: 'center' 
-                            }}>
-                              {row.val2 || row.severity || 'Low'}
-                            </td>
-                          </>
-                        )}
-                        <td style={{ padding: '8px 12px', color: '#1e293b', fontWeight: '600', fontSize: '9pt' }}>
-                          {activeTab === 'Usage Analytics' ? `${row.val1} visits` : row.val1}
-                        </td>
-                      </>
-                    )}
-                  </tr>
-                );
-              })
-            ) : null}
-          </tbody>
-        </table>
+                  );
+                })
+              ) : null}
+            </tbody>
+          </table>
         </div>
 
         {/* Pagination Controls - only shown when filter is applied and data exists */}
         {isFilterApplied && totalItems > 0 && (
-          <div className="no-print responsive-pagination" style={{ 
-            padding: '1rem 1.5rem', 
-            display: 'flex', 
-            justifyContent: 'space-between', 
-            alignItems: 'center', 
+          <div className="no-print responsive-pagination" style={{
+            padding: '1rem 1.5rem',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
             flexWrap: 'wrap',
             gap: '1rem',
-            borderTop: '1px solid var(--border-color)', 
-            backgroundColor: 'rgba(0,0,0,0.01)' 
+            borderTop: '1px solid var(--border-color)',
+            backgroundColor: 'rgba(0,0,0,0.01)'
           }}>
             <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', fontWeight: '500' }}>
               Showing <span style={{ fontWeight: '700', color: 'var(--text-primary)' }}>{Math.min(startIndex + 1, totalItems)}</span> to <span style={{ fontWeight: '700', color: 'var(--text-primary)' }}>{Math.min(startIndex + itemsPerPage, totalItems)}</span> of <span style={{ fontWeight: '700', color: 'var(--text-primary)' }}>{totalItems}</span> records
             </div>
             <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-              <button 
+              <button
                 onClick={() => setCurrentPage(prev => Math.max(prev - 1, 1))}
                 disabled={currentPage === 1}
-                style={{ 
-                  padding: '0.45rem 1rem', 
-                  border: '1px solid var(--border-color)', 
-                  borderRadius: '6px', 
-                  background: currentPage === 1 ? 'var(--border-color)' : 'var(--surface-bg)', 
-                  cursor: currentPage === 1 ? 'not-allowed' : 'pointer', 
-                  color: 'var(--text-primary)', 
+                style={{
+                  padding: '0.45rem 1rem',
+                  border: '1px solid var(--border-color)',
+                  borderRadius: '6px',
+                  background: currentPage === 1 ? 'var(--border-color)' : 'var(--surface-bg)',
+                  cursor: currentPage === 1 ? 'not-allowed' : 'pointer',
+                  color: 'var(--text-primary)',
                   fontWeight: '500',
                   fontSize: '0.85rem'
                 }}
@@ -2364,16 +2284,16 @@ const Reports = () => {
               <div style={{ display: 'flex', alignItems: 'center', padding: '0 0.5rem', fontWeight: '600', color: 'var(--text-primary)', fontSize: '0.85rem' }}>
                 {currentPage} / {Math.max(totalPages, 1)}
               </div>
-              <button 
+              <button
                 onClick={() => setCurrentPage(prev => Math.min(prev + 1, totalPages))}
                 disabled={currentPage === totalPages || totalPages === 0}
-                style={{ 
-                  padding: '0.45rem 1rem', 
-                  border: '1px solid var(--border-color)', 
-                  borderRadius: '6px', 
-                  background: currentPage === totalPages || totalPages === 0 ? 'var(--border-color)' : 'var(--surface-bg)', 
-                  cursor: currentPage === totalPages || totalPages === 0 ? 'not-allowed' : 'pointer', 
-                  color: 'var(--text-primary)', 
+                style={{
+                  padding: '0.45rem 1rem',
+                  border: '1px solid var(--border-color)',
+                  borderRadius: '6px',
+                  background: currentPage === totalPages || totalPages === 0 ? 'var(--border-color)' : 'var(--surface-bg)',
+                  cursor: currentPage === totalPages || totalPages === 0 ? 'not-allowed' : 'pointer',
+                  color: 'var(--text-primary)',
                   fontWeight: '500',
                   fontSize: '0.85rem'
                 }}

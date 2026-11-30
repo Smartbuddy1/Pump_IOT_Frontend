@@ -93,7 +93,7 @@ const PrintTemplate = ({
 
   return (
     <div className="print-template-wrapper" style={{ fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" }}>
-      <img className="print-only" src="/logo_new.png" alt="Watermark" style={{ position: 'fixed', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', width: '420px', opacity: 0.04, zIndex: -1, pointerEvents: 'none' }} />
+      <img className="print-only" src={LOGO_RIGHT_BASE64 || `${import.meta.env.BASE_URL}logo_new.png`} alt="Watermark" style={{ position: 'fixed', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', width: '420px', opacity: 0.04, zIndex: -1, pointerEvents: 'none' }} />
       
       <div style={{ width: '100%' }}>
         <div className="print-only"><Header /></div>

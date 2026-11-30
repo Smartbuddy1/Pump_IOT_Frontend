@@ -191,7 +191,7 @@ const PublicFeedback = () => {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
 
-  const machineId = paramMachineId || searchParams.get('machine') || searchParams.get('id') || 'SBP2T501';
+  const machineId = paramMachineId || searchParams.get('machine') || searchParams.get('id') || '';
 
   // Language state: 'en' (default), 'mr', or 'hi'
   const [language, setLanguage] = useState(() => {
@@ -219,25 +219,21 @@ const PublicFeedback = () => {
     const fetchMachine = async () => {
       try {
         setLoading(true);
-        const res = await api.get(`/feedback/machine/${machineId}`);
+        const res = await api.get(`/feedback/machine/${encodeURIComponent(machineId)}`);
         if (res.data?.data) {
           setMachineData(res.data.data);
         }
       } catch (err) {
         console.error('Error fetching machine details:', err);
-        setMachineData({
-          name: machineId,
-          ro_name: 'Retail Outlet Petrol Pump',
-          omc_name: 'Fuel Station'
-        });
+        setMachineData(null);
+        setErrorMsg(err.response?.status === 404 ? "Machine not found. Scan the QR at the outlet." : "Could not load this machine. Please try again.");
       } finally {
         setLoading(false);
       }
     };
 
-    if (machineId) {
-      fetchMachine();
-    }
+    if (machineId) fetchMachine();
+    else setLoading(false);
   }, [machineId]);
 
   // When language switches, update selected option label and clear reasons
@@ -342,6 +338,8 @@ const PublicFeedback = () => {
     }
   };
 
+  if (loading) return <main role="status">Loading machine…</main>;
+  if (!machineData) return <main role="alert">{errorMsg || 'Scan the QR at the outlet to give feedback.'}</main>;
   return (
     <div style={{
       minHeight: '100vh',

@@ -10,6 +10,12 @@ import {
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import {
+  isSuperAdminUser,
+  isOmcAdminUser,
+  isRoLevelUser,
+  resolveAssignedOmc,
+} from '../utils/roleUtils';
+import {
   RegisterMachineFormFields,
   RegisterMachineModal,
   createDefaultMachineFormData,
@@ -90,6 +96,7 @@ const ScanMachine = () => {
   const [roList, setRoList] = useState([]);
   const [machines, setMachines] = useState([]);
   const [loadingData, setLoadingData] = useState(true);
+  const [fetchError, setFetchError] = useState('');
 
   const [isScanning, setIsScanning] = useState(false);
   const [isStartingScanner, setIsStartingScanner] = useState(false);
@@ -133,35 +140,35 @@ const ScanMachine = () => {
     ? `https://${window.location.host}${window.location.pathname}${window.location.search}`
     : '';
 
-  const isSuperAdmin = user?.role === 'Super Admin';
-  const isOmcAdmin = user?.role === 'OMC Admin' || String(user?.role || '').toLowerCase().includes('omc');
-  const isRoUser = !isOmcAdmin && !isSuperAdmin && (
-    user?.role === 'RO Manager' ||
-    user?.role === 'RO User' ||
-    Boolean(user?.ro_id || user?.roId) ||
-    String(user?.role || '').toLowerCase().includes('ro') ||
-    String(user?.role || '').toLowerCase().includes('manager')
-  );
+  const isSuperAdmin = isSuperAdminUser(user);
+  const isOmcAdmin = isOmcAdminUser(user);
+  const isRoUser = isRoLevelUser(user);
   const userOmcId = user?.omcId || user?.omc_id;
 
   const fetchAllContext = async () => {
     try {
       setLoadingData(true);
+      setFetchError('');
       const [roRes, omcRes, machRes] = await Promise.all([
-        api.get('/ro').catch(() => ({ data: { data: [] } })),
-        api.get('/omc').catch(() => ({ data: { data: [] } })),
-        api.get('/machines').catch(() => ({ data: { data: [] } }))
+        api.get('/ro').catch((e) => { console.error('RO fetch error:', e); return null; }),
+        api.get('/omc').catch((e) => { console.error('OMC fetch error:', e); return null; }),
+        api.get('/machines').catch((e) => { console.error('Machine fetch error:', e); return null; })
       ]);
 
-      const ros = Array.isArray(roRes.data?.data) ? roRes.data.data : [];
-      const omcs = Array.isArray(omcRes.data?.data) ? omcRes.data.data : [];
-      const machs = Array.isArray(machRes.data?.data) ? machRes.data.data : [];
+      if (!roRes || !omcRes || !machRes) {
+        setFetchError('Some outlet or machine details could not be loaded. Check your connection and retry.');
+        toast.error('Some outlet/machine details could not be loaded.');
+      }
+      const ros = Array.isArray(roRes?.data?.data) ? roRes.data.data : [];
+      const omcs = Array.isArray(omcRes?.data?.data) ? omcRes.data.data : [];
+      const machs = Array.isArray(machRes?.data?.data) ? machRes.data.data : [];
 
       setRoList(ros.map(r => ({ ...r, id: r.id, db_id: r.id, omcId: r.omc_id })));
       setOmcList(omcs);
       setMachines(machs);
     } catch (err) {
       console.error('Error loading RO/OMC context for Scan page:', err);
+      setFetchError('Failed to load outlet context. Please retry.');
     } finally {
       setLoadingData(false);
     }
@@ -178,17 +185,20 @@ const ScanMachine = () => {
       const match = roList.find(r => String(r.contact || '').trim() === contact);
       if (match) return match;
     }
-    return roList[0] || null;
-  }, [user, roList]);
+    return !isRoUser ? (roList[0] || null) : null;
+  }, [user, roList, isRoUser]);
 
   const assignedOmc = useMemo(() => {
+    if (isOmcAdmin || isRoUser) {
+      return resolveAssignedOmc(user, omcList, roList);
+    }
     const targetId = specificRo?.omc_id || specificRo?.omcId || userOmcId;
     if (targetId) {
       const match = omcList.find(o => String(o.id) === String(targetId));
       if (match) return match;
     }
-    return omcList[0] || null;
-  }, [specificRo, userOmcId, omcList]);
+    return null;
+  }, [isOmcAdmin, isRoUser, user, specificRo, userOmcId, omcList, roList]);
 
   const getRoName = (roId) => {
     const match = roList.find(r => String(r.id) === String(roId));
@@ -257,10 +267,10 @@ const ScanMachine = () => {
         return;
       }
 
-      const defaultRoId = specificRo?.id ? String(specificRo.id) : (roList[0]?.id ? String(roList[0].id) : '');
+      const defaultRoId = specificRo?.id ? String(specificRo.id) : (!isRoUser && roList[0]?.id ? String(roList[0].id) : '');
       const defaultOmcId = assignedOmc?.id
         ? String(assignedOmc.id)
-        : (specificRo?.omc_id ? String(specificRo.omc_id) : (omcList[0]?.id ? String(omcList[0].id) : ''));
+        : (specificRo?.omc_id ? String(specificRo.omc_id) : (isSuperAdmin && omcList[0]?.id ? String(omcList[0].id) : ''));
 
       setScannedQrToken(vData.qrToken || tokenToVerify || '');
       setScannedFromManualQr(true);
@@ -376,7 +386,11 @@ const ScanMachine = () => {
       try {
         await scannerRef.current.start(cameraConfig, scanConfig, onScanSuccess, () => { });
       } catch (primaryErr) {
-        // Retry with minimal constraint so desktop webcams or generic mobile cameras work cleanly
+        const errName = primaryErr?.name || '';
+        if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError' || errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+          throw primaryErr;
+        }
+        // Retry with minimal constraint only for constraint mismatch on working cameras
         await scannerRef.current.start(
           { facingMode: 'environment' },
           { fps: 10, qrbox: scanConfig.qrbox },
@@ -506,19 +520,27 @@ const ScanMachine = () => {
       setRemoteDuplicateId(candidate);
       return;
     }
+    if (candidate.length < 3) {
+      setRemoteDuplicateId(null);
+      return;
+    }
     let active = true;
     const timer = setTimeout(async () => {
       try {
-        const res = await api.get(`/feedback/machine/${encodeURIComponent(candidate)}`);
+        const res = await api.get(`/manuals/verify?machineId=${encodeURIComponent(candidate)}`);
         if (!active) return;
-        const cData = res.data?.data;
-        if (res.data?.message === 'Machine details retrieved' && cData?.ro_id) {
+        if (res.data?.data?.alreadyUsed) {
           setRemoteDuplicateId(candidate);
         } else {
           setRemoteDuplicateId(null);
         }
-      } catch (_) { }
-    }, 150);
+      } catch (err) {
+        if (!active) return;
+        if (err?.response?.status === 409 && err?.response?.data?.data?.alreadyUsed) {
+          setRemoteDuplicateId(candidate);
+        }
+      }
+    }, 450);
     return () => {
       active = false;
       clearTimeout(timer);
@@ -710,20 +732,6 @@ const ScanMachine = () => {
         install_date: installDateVal,
         installDate: installDateVal,
         created_at: installDateVal,
-        live_temp: formData.liveTemp || '28',
-        liveTemp: `${formData.liveTemp || '28'}°C`,
-        live_humidity: formData.liveHumidity || '50',
-        liveHumidity: `${formData.liveHumidity || '50'}%`,
-        live_water: formData.liveWater || 'Normal',
-        liveWater: formData.liveWater || 'Normal',
-        live_odour: formData.liveOdour || '40',
-        liveOdour: `${formData.liveOdour || '40'} PPM`,
-        live_nh3: formData.liveNh3 || '22',
-        liveNh3: `${formData.liveNh3 || '22'} PPM`,
-        live_h2s: formData.liveH2s || '14',
-        liveH2s: `${formData.liveH2s || '14'} PPM`,
-        live_smoke: formData.liveSmoke || '0',
-        liveSmoke: `${formData.liveSmoke || '0'} PPM`,
         tempLimitLow: formData.tempLimitLow || '20',
         tempLimitMedium: formData.tempLimitMedium || '30',
         tempLimitDanger: formData.tempLimitDanger || '41',
@@ -803,6 +811,44 @@ const ScanMachine = () => {
       </div>
 
       {/* Default RO / OMC Assignment Context Card */}
+      {fetchError && (
+        <div style={{
+          marginBottom: '1rem',
+          padding: '0.85rem 1rem',
+          borderRadius: '10px',
+          background: 'rgba(239, 68, 68, 0.1)',
+          border: '1px solid rgba(239, 68, 68, 0.35)',
+          color: '#dc2626',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '0.75rem',
+          flexWrap: 'wrap',
+          fontSize: '0.85rem',
+          fontWeight: '600'
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <AlertTriangle size={18} />
+            <span>{fetchError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={fetchAllContext}
+            style={{
+              padding: '0.4rem 0.85rem',
+              borderRadius: '8px',
+              border: 'none',
+              background: '#dc2626',
+              color: '#ffffff',
+              fontWeight: '700',
+              fontSize: '0.8rem',
+              cursor: 'pointer'
+            }}
+          >
+            Retry
+          </button>
+        </div>
+      )}
       <div className="scan-context-grid">
         <div style={{ background: 'var(--surface-bg)', border: '1px solid var(--border-color)', borderRadius: '12px', padding: '0.85rem 1.05rem', display: 'flex', alignItems: 'center', gap: '0.85rem', minWidth: 0 }}>
           <div style={{ width: '40px', height: '40px', borderRadius: '10px', background: 'rgba(59, 130, 246, 0.12)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#3b82f6', flexShrink: 0 }}>
@@ -810,7 +856,7 @@ const ScanMachine = () => {
           </div>
           <div style={{ minWidth: 0, flex: 1 }}>
             <div style={{ fontSize: '0.72rem', fontWeight: '700', color: 'var(--text-secondary)', textTransform: 'uppercase' }}>Default OMC</div>
-            <div style={{ fontSize: '1rem', fontWeight: '800', color: 'var(--text-primary)', wordBreak: 'break-word' }}>{assignedOmc?.name || 'Loading...'}</div>
+            <div style={{ fontSize: '1rem', fontWeight: '800', color: 'var(--text-primary)', wordBreak: 'break-word' }}>{assignedOmc?.name || (loadingData ? 'Loading...' : 'Unavailable')}</div>
           </div>
         </div>
 
@@ -820,7 +866,7 @@ const ScanMachine = () => {
           </div>
           <div style={{ minWidth: 0, flex: 1 }}>
             <div style={{ fontSize: '0.72rem', fontWeight: '700', color: 'var(--text-secondary)', textTransform: 'uppercase' }}>Assigned RO (Petrol Pump)</div>
-            <div style={{ fontSize: '1rem', fontWeight: '800', color: 'var(--text-primary)', wordBreak: 'break-word' }}>{specificRo?.name || 'Loading...'}</div>
+            <div style={{ fontSize: '1rem', fontWeight: '800', color: 'var(--text-primary)', wordBreak: 'break-word' }}>{specificRo?.name || (loadingData ? 'Loading...' : 'Not Assigned')}</div>
           </div>
         </div>
 
@@ -993,7 +1039,7 @@ const ScanMachine = () => {
                 display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
                 gap: '0.5rem', color: '#f8fafc', fontWeight: '700', zIndex: 10
               }}>
-                <RefreshCw size={24} className="spin" />
+                <RefreshCw size={24} className="animate-spin" />
                 <span>Verifying Manual QR...</span>
               </div>
             )}
@@ -1235,10 +1281,10 @@ const ScanMachine = () => {
                     </div>
                     <span style={{
                       padding: '0.2rem 0.65rem', borderRadius: '999px', fontSize: '0.75rem', fontWeight: '700',
-                      background: String(m.status || '').toLowerCase() === 'active' ? 'rgba(16, 185, 129, 0.12)' : 'rgba(239, 68, 68, 0.12)',
-                      color: String(m.status || '').toLowerCase() === 'active' ? '#10b981' : '#ef4444'
+                      background: ['active', 'online', 'running', 'operational'].includes(String(m.status || '').toLowerCase()) ? 'rgba(16, 185, 129, 0.12)' : 'rgba(239, 68, 68, 0.12)',
+                      color: ['active', 'online', 'running', 'operational'].includes(String(m.status || '').toLowerCase()) ? '#10b981' : '#ef4444'
                     }}>
-                      {m.status || 'Inactive'}
+                      {['active', 'online', 'running', 'operational'].includes(String(m.status || '').toLowerCase()) ? 'Active' : (m.status || 'Inactive')}
                     </span>
                   </div>
                 ))}

@@ -16,8 +16,8 @@
     "html2canvas": "^1.4.1",
     "html5-qrcode": "^2.3.8",
     "i18next": "^26.3.1",
-    "jspdf": "^2.5.1",
-    "jspdf-autotable": "^3.8.2",
+    "jspdf": "^4.2.1",
+    "jspdf-autotable": "^5.0.9",
     "jsqr": "^1.4.0",
     "lucide-react": "^0.378.0",
     "qrcode": "^1.5.4",
@@ -26,7 +26,7 @@
     "react-dom": "^18.3.1",
     "react-hot-toast": "^2.6.0",
     "react-i18next": "^17.0.8",
-    "react-router-dom": "^6.23.0",
+    "react-router-dom": "^7.18.7",
     "react-toastify": "^11.1.0",
     "recharts": "^2.12.7",
     "socket.io-client": "^4.8.4"
@@ -34,8 +34,9 @@
   "devDependencies": {
     "@types/react": "^18.3.3",
     "@types/react-dom": "^18.3.0",
-    "@vitejs/plugin-basic-ssl": "^1.1.0",
-    "@vitejs/plugin-react": "^4.3.0",
-    "vite": "^5.2.11"
+    "@vitejs/plugin-basic-ssl": "^2.3.0",
+    "@vitejs/plugin-react": "^5.2.0",
+    "playwright-core": "^1.65.1",
+    "vite": "^7.3.8"
   }
 }

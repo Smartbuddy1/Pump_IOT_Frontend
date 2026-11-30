@@ -12,6 +12,7 @@ import { useSocket } from '../hooks/useSocket';
 import api from '../services/api';
 import { getConsolidatedAlerts } from '../utils/alertUtils';
 import TopRatedMachinesCard from '../components/TopRatedMachinesCard';
+import { isOmcAdminUser, resolveAssignedOmc } from '../utils/roleUtils';
 
 
 const OMCDashboard = () => {
@@ -25,6 +26,11 @@ const OMCDashboard = () => {
   const [liveTodayUsers, setLiveTodayUsers] = useState(0);
   const [todayFeedbacksCount, setTodayFeedbacksCount] = useState(0);
   const [dailyFootfallData, setDailyFootfallData] = useState([]);
+  const omcScopeRef = React.useRef({
+    targetOmcId: null,
+    isOmcAdmin: false,
+    validMachineNames: new Set()
+  });
   
   const { socket } = useSocket();
 
@@ -57,7 +63,7 @@ const OMCDashboard = () => {
               return !isNaN(dt.getTime()) && dt.toDateString() === todayDateStr;
             }).length
           : 0;
-        setTodayFeedbacksCount(todayFbCount);
+        setTodayFeedbacksCount(statsData.todayFeedbacks !== undefined ? statsData.todayFeedbacks : todayFbCount);
 
         setOmcList(rawOmcs);
         setAllRos(rawRos);
@@ -67,15 +73,21 @@ const OMCDashboard = () => {
         }
 
         const savedMachines = rawMachines.map(m => {
-          const rawWater = String(m.live_water ?? m.liveWater ?? 'Normal').replace('%', '').trim().toLowerCase();
-          const numWater = parseInt(rawWater, 10);
-          const isWaterEmpty = rawWater.includes('empty') || numWater === 0;
-          const isWaterLow = isWaterEmpty || rawWater.includes('low') || (!isNaN(numWater) && numWater <= 25);
-          const waterDisplay = isWaterEmpty ? 'Empty' : (isWaterLow ? 'Low' : 'Normal');
+          const rawWaterSource = m.live_water ?? m.liveWater;
+          const rawWater = String(rawWaterSource ?? '').replace('%', '').trim().toLowerCase();
+          const hasWater = rawWater !== '';
+          const numWater = hasWater ? parseFloat(rawWater) : NaN;
+          const isWaterEmpty = hasWater && (rawWater.includes('empty') || rawWater === '0' || numWater === 0);
+          const isWaterLow = hasWater && (isWaterEmpty || rawWater.includes('low') || (rawWater !== '1' && rawWater !== 'normal' && !isNaN(numWater) && numWater <= 20));
+          const waterDisplay = !hasWater ? '—' : (isWaterEmpty ? 'Empty' : (isWaterLow ? 'Low' : 'Normal'));
 
           const rawOdour = m.live_odour ?? m.liveOdour ?? '--';
           const cleanOdour = String(rawOdour).replace(/[^0-9.-]/g, '');
           const odourDisplay = cleanOdour ? `${cleanOdour} PPM` : (String(rawOdour).includes('PPM') ? rawOdour : `${rawOdour}`);
+          const parentRo = rawRos.find(r => String(r.id) === String(m.ro_id || m.roId));
+          const parentOmc = parentRo ? rawOmcs.find(o => String(o.id) === String(parentRo.omc_id || parentRo.omcId)) : null;
+          const roInactive = (parentRo && String(parentRo.status || '').toLowerCase() === 'inactive') || String(m.ro_status || '').toLowerCase() === 'inactive';
+          const omcInactive = (parentOmc && String(parentOmc.status || '').toLowerCase() === 'inactive') || String(m.omc_status || '').toLowerCase() === 'inactive';
 
           return {
             ...m,
@@ -84,8 +96,10 @@ const OMCDashboard = () => {
             name: m.name || `Machine ${m.id}`,
             ro_id: m.ro_id || m.roId,
             roId: m.ro_id || m.roId,
+            ro_status: parentRo?.status || m.ro_status,
+            omc_status: parentOmc?.status || m.omc_status,
             type: m.type || 'Dispenser',
-            status: (rawRos.find(r => String(r.id) === String(m.ro_id || m.roId))?.status?.toLowerCase() === 'inactive') ? 'Inactive' : (m.status || 'Inactive'),
+            status: (roInactive || omcInactive) ? 'Inactive' : (m.status || 'Inactive'),
             isWaterLow,
             liveTemp: m.live_temp ?? m.liveTemp ?? '--',
             liveWater: waterDisplay,
@@ -125,17 +139,34 @@ const OMCDashboard = () => {
       setAllMachines(prev => (Array.isArray(prev) ? prev : []).map(m => {
         const mName = String(m.name || m.id || '').toLowerCase().trim();
         const targetId = String(data.machineId || '').toLowerCase().trim();
-        if (mName === targetId || mName.replace(/o/g, '0') === targetId.replace(/o/g, '0')) {
+        if (mName === targetId) {
+          const nextTemp = data.temperature ?? m.live_temp;
+          const nextHum = data.humidity ?? m.live_humidity;
+          const nextOdour = data.odour ?? m.live_odour;
+          const nextWaterRaw = data.water ?? m.live_water;
+          const nextWaterStr = String(nextWaterRaw ?? '').replace('%', '').trim().toLowerCase();
+          const numWater = nextWaterStr === '' ? NaN : parseFloat(nextWaterStr);
+          const hasW = nextWaterStr !== '';
+          const isWEmpty = hasW && (nextWaterStr.includes('empty') || nextWaterStr === '0' || numWater === 0);
+          const isWLow = hasW && (isWEmpty || nextWaterStr.includes('low') || (nextWaterStr !== '1' && nextWaterStr !== 'normal' && !isNaN(numWater) && numWater <= 20));
+          const waterDisp = !hasW ? '—' : (isWEmpty ? 'Empty' : (isWLow ? 'Low' : 'Normal'));
+          const roInactive = String(m.ro_status || '').toLowerCase() === 'inactive';
+          const omcInactive = String(m.omc_status || '').toLowerCase() === 'inactive';
           return {
             ...m,
-            live_temp: data.temperature || m.live_temp,
-            live_water: data.water || m.live_water,
-            live_humidity: data.humidity || m.live_humidity,
-            live_odour: data.odour || m.live_odour,
-            live_nh3: data.nh3 || m.live_nh3,
-            live_h2s: data.h2s || m.live_h2s,
+            live_temp: nextTemp,
+            liveTemp: nextTemp ?? '--',
+            live_water: nextWaterRaw,
+            liveWater: waterDisp,
+            isWaterLow: isWLow,
+            live_humidity: nextHum,
+            liveHumidity: nextHum ?? '--',
+            live_odour: nextOdour,
+            liveOdour: nextOdour != null && !String(nextOdour).toUpperCase().includes('PPM') ? `${nextOdour} PPM` : (nextOdour ?? '--'),
+            live_nh3: data.nh3 ?? m.live_nh3,
+            live_h2s: data.h2s ?? m.live_h2s,
             live_smoke: data.smoke ?? m.live_smoke,
-            status: 'Running'
+            status: (roInactive || omcInactive) ? 'Inactive' : 'Active'
           };
         }
         return m;
@@ -151,6 +182,21 @@ const OMCDashboard = () => {
     };
 
     const handleFootfallUpdate = (data) => {
+      if (!data) return;
+      const scope = omcScopeRef.current;
+      // Filter out events that do not belong to this OMC / selected OMC view
+      if (scope.targetOmcId && data.omcId && String(data.omcId) !== String(scope.targetOmcId)) {
+        return;
+      }
+      const incomingMach = String(data.machineId || data.machineName || data.machine_id || '').toLowerCase().trim();
+      if (scope.isOmcAdmin || scope.targetOmcId) {
+        if (scope.validMachineNames.size === 0) {
+          return;
+        }
+        if (!incomingMach || !scope.validMachineNames.has(incomingMach)) {
+          return;
+        }
+      }
       if (data?.todayUsers !== undefined) {
         setLiveTodayUsers(data.todayUsers);
       } else {
@@ -162,6 +208,8 @@ const OMCDashboard = () => {
     if (socket) {
       socket.on('live_data_update', handleLiveTelemetry);
       socket.on('new_alert', debouncedFetchData);
+      socket.on('alert_resolved', debouncedFetchData);
+      socket.on('machine_status_update', debouncedFetchData);
       socket.on('new_feedback', debouncedFetchData);
       socket.on('footfall_update', handleFootfallUpdate);
       socket.on('person_in', handleFootfallUpdate);
@@ -176,6 +224,8 @@ const OMCDashboard = () => {
       if (socket) {
         socket.off('live_data_update', handleLiveTelemetry);
         socket.off('new_alert', debouncedFetchData);
+        socket.off('alert_resolved', debouncedFetchData);
+        socket.off('machine_status_update', debouncedFetchData);
         socket.off('new_feedback', debouncedFetchData);
         socket.off('footfall_update', handleFootfallUpdate);
         socket.off('person_in', handleFootfallUpdate);
@@ -183,31 +233,16 @@ const OMCDashboard = () => {
     };
   }, [location.key, location.pathname, user, socket]);
 
-  // Resolve assigned OMC for the logged-in OMC Admin
-  const isOmcAdmin = String(user?.role || '').toLowerCase().includes('omc');
+  // Resolve assigned OMC strictly for the logged-in OMC Admin (never leak another OMC)
+  const isOmcAdmin = isOmcAdminUser(user);
   const userOmcId = user?.omcId || user?.omc_id;
 
-  const assignedOmc = React.useMemo(() => {
-    if (!isOmcAdmin) return null;
-    if (userOmcId) {
-      const match = omcList.find(o => String(o.id) === String(userOmcId) || String(o.db_id) === String(userOmcId));
-      if (match) return match;
-    }
-    const userContact = String(user?.mobile || user?.username || '').trim();
-    if (userContact) {
-      const match = omcList.find(o => 
-        String(o.contact || '').trim() === userContact ||
-        String(o.credentials?.username || '').trim() === userContact
-      );
-      if (match) return match;
-    }
-    const fallbackIocl = omcList.find(o => String(o.id) === '1' || String(o.name).toLowerCase() === 'iocl');
-    if (fallbackIocl) return fallbackIocl;
-    if (omcList.length > 0) return omcList[0];
-    return { id: 1, name: 'iocl' };
-  }, [isOmcAdmin, userOmcId, user, omcList]);
+  const assignedOmc = React.useMemo(
+    () => (isOmcAdmin ? resolveAssignedOmc(user, omcList, allRos) : null),
+    [isOmcAdmin, user, omcList, allRos]
+  );
 
-  const targetOmcId = isOmcAdmin && assignedOmc ? assignedOmc.id : (isOmcAdmin ? userOmcId : (selectedOmc === 'All' ? null : selectedOmc));
+  const targetOmcId = isOmcAdmin ? (assignedOmc?.id ?? userOmcId ?? null) : (selectedOmc === 'All' ? null : selectedOmc);
 
   // Scoped filtering strictly for this assigned OMC
   const filteredROs = targetOmcId
@@ -224,18 +259,16 @@ const OMCDashboard = () => {
     if (r?.name) validRoIds.add(String(r.name).toLowerCase());
   });
 
-  let activeMachines = targetOmcId
-    ? allMachines.filter(m => {
-        if (!m) return false;
-        const mRo = String(m.ro_id || m.roId || '');
-        const mRoName = String(m.roName || m.ro_name || '').toLowerCase();
-        return validRoIds.has(mRo) || validRoIds.has(mRoName);
-      })
-    : allMachines;
-
-  if (activeMachines.length === 0 && allMachines.length > 0 && filteredROs.length === 0) {
-    activeMachines = allMachines;
-  }
+  const activeMachines = isOmcAdmin && !targetOmcId
+    ? []
+    : (targetOmcId
+        ? allMachines.filter(m => {
+            if (!m) return false;
+            const mRo = String(m.ro_id || m.roId || '');
+            const mRoName = String(m.roName || m.ro_name || '').toLowerCase();
+            return validRoIds.has(mRo) || validRoIds.has(mRoName);
+          })
+        : allMachines);
 
   const filteredMachines = activeMachines;
 
@@ -254,6 +287,12 @@ const OMCDashboard = () => {
       validMachineNames.add(String(m.name).toLowerCase());
     }
   });
+
+  omcScopeRef.current = {
+    targetOmcId,
+    isOmcAdmin,
+    validMachineNames
+  };
 
   const filteredAlerts = recentAlerts;
 
@@ -310,15 +349,16 @@ const OMCDashboard = () => {
 
   const activeWaterAlertCount = filteredMachines.filter(m => {
     const parentRo = (allRos || []).find(r => String(r.id) === String(m.ro_id || m.roId));
-    const isRoInactive = parentRo && String(parentRo.status || '').toLowerCase() === 'inactive';
-    if (isRoInactive) return false;
+    const isRoInactive = (parentRo && String(parentRo.status || '').toLowerCase() === 'inactive') || String(m.ro_status || '').toLowerCase() === 'inactive';
+    const isOmcInactive = String(m.omc_status || '').toLowerCase() === 'inactive';
+    if (isRoInactive || isOmcInactive) return false;
     const s = String(m.status || '').trim().toUpperCase();
     const isActive = s === 'ACTIVE' || s === 'ONLINE' || s === 'RUNNING' || s === 'OPERATIONAL';
     if (!isActive) return false;
-    const cleanW = String(m.live_water || m.liveWater || '').replace('%', '').trim().toLowerCase();
-    const numW = parseInt(cleanW, 10);
-    const isWTrigger = String(m.waterLevelTrigger ?? m.waterLimitLow ?? 'Low').toLowerCase() !== 'disabled';
-    const isWLowOrEmpty = isWTrigger && (cleanW.includes('low') || cleanW.includes('empty') || (!isNaN(numW) && numW <= 25));
+    const cleanW = String(m.live_water ?? m.liveWater ?? '').replace('%', '').trim().toLowerCase();
+    const numW = cleanW === '' ? NaN : parseInt(cleanW, 10);
+    const isWTrigger = String(m.waterLevelTrigger ?? m.water_level_trigger ?? m.waterLimitLow ?? 'Low').toLowerCase() !== 'disabled';
+    const isWLowOrEmpty = isWTrigger && cleanW !== '' && (cleanW === '0' || cleanW.includes('low') || cleanW.includes('empty') || (cleanW !== '1' && cleanW !== 'normal' && !isNaN(numW) && numW <= 20));
     const hasWaterAlert = filteredAlerts.some(a => 
       (String(a.machineId || a.machine_id).toLowerCase() === String(m.name || m.id).toLowerCase()) &&
       a.type === 'Water' && a.status !== 'Resolved'
@@ -701,10 +741,12 @@ const OMCDashboard = () => {
                   const isTemp = alert.type === 'Temperature';
                   const isOdour = alert.type === 'Odour';
                   const isHumid = alert.type === 'Humidity';
+                  const isGas = alert.type === 'NH3' || alert.type === 'H2S';
                   const isSmoke = alert.type === 'Smoke';
                   const typeIcon = isWater ? <Droplets size={16} color="#3b82f6" /> :
                                    isTemp ? <Thermometer size={16} color="#f97316" /> :
                                    isOdour ? <Wind size={16} color="#8b5cf6" /> :
+                                   isGas ? <Wind size={16} color="#eab308" /> :
                                    isHumid ? <CloudRain size={16} color="#0ea5e9" /> :
                                    isSmoke ? <Flame size={16} color="#ef4444" /> :
                                    <AlertTriangle size={16} color="#ef4444" />;

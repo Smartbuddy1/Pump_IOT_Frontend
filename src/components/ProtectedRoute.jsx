@@ -14,8 +14,6 @@ const ProtectedRoute = ({ children, allowedRoles }) => {
   }
 
   if (allowedRoles && !allowedRoles.includes(user.role)) {
-    if (user.role === 'Field_Tech') return <Navigate to="/field-tech" replace />;
-    if (user.role === 'Maintenance_Head') return <Navigate to="/allocations" replace />;
     return <Navigate to="/dashboard" replace />;
   }
 

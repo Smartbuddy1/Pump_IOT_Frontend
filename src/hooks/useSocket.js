@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import axios from 'axios';
 import { io } from 'socket.io-client';
 
 const getSocketConfig = () => {
@@ -32,57 +33,77 @@ export const socket = io(socketUrl, {
   transports: ['websocket', 'polling']
 });
 
-export const disconnectSocket = () => {
-  if (socket.connected) {
-    socket.disconnect();
+export const disconnectSocket = () => socket.disconnect();
+
+let refreshingPromise = null;
+async function refreshSocket() {
+  const oldToken = sessionStorage.getItem('token');
+  if (!oldToken) return;
+  if (refreshingPromise) return refreshingPromise;
+  refreshingPromise = (async () => {
+    try {
+      const { refreshAccessToken } = await import('../services/api');
+      const token = await refreshAccessToken();
+      socket.auth = { token };
+      if (!socket.connected) socket.connect();
+    } catch (err) {
+      socket.disconnect();
+      const status = err?.response?.status;
+      const msg = String(err?.message || '');
+      if (status === 401 || status === 403 || msg.includes('Session switched')) {
+        try {
+          const { clearStoredSession } = await import('../services/api');
+          clearStoredSession();
+          const base = String(import.meta.env.BASE_URL || '/');
+          if (typeof window !== 'undefined' && !window.location.pathname.endsWith('/login')) {
+            window.location.href = `${base.endsWith('/') ? base : `${base}/`}login`;
+          }
+        } catch {}
+      }
+    } finally {
+      refreshingPromise = null;
+    }
+  })();
+  return refreshingPromise;
+}
+
+socket.on('connect_error', error => {
+  const msg = String(error?.message || '').toLowerCase();
+  if (msg.includes('session expired') || msg.includes('jwt expired') || msg.includes('unauthorized')) {
+    refreshSocket();
   }
-};
+});
+socket.on('disconnect', reason => {
+  if (reason === 'io server disconnect' && sessionStorage.getItem('token')) refreshSocket();
+});
 
 export const useSocket = () => {
   const [isConnected, setIsConnected] = useState(socket.connected);
-
   useEffect(() => {
-    const token = sessionStorage.getItem('token') || localStorage.getItem('token');
-    socket.auth = { token: token || '' };
+    let cleanupTokenSync = () => {};
+    import('../services/api').then(({ onTokenRefreshed }) => {
+      cleanupTokenSync = onTokenRefreshed((newToken) => {
+        socket.auth = { token: newToken };
+        if (socket.connected) {
+          socket.disconnect().connect();
+        }
+      });
+    }).catch(() => {});
 
-    if (!socket.connected) {
+    const token = sessionStorage.getItem('token');
+    const connected = () => setIsConnected(true);
+    const disconnected = () => setIsConnected(false);
+    socket.on('connect', connected);
+    socket.on('disconnect', disconnected);
+    if (token && !socket.connected) {
+      socket.auth = { token };
       socket.connect();
     }
-
-    const handleConnect = () => {
-      setIsConnected(true);
-      // Notify backend to refresh room bindings for this socket connection
-      const curToken = sessionStorage.getItem('token') || localStorage.getItem('token');
-      if (curToken) { socket.emit('join_tenant', { token: curToken }); }
-    };
-
-    const handleDisconnect = () => setIsConnected(false);
-
-    const handleTokenExpired = async () => {
-      try {
-        const { default: api } = await import('../services/api');
-        const res = await api.get('/auth/refresh');
-        if (res.data?.success && res.data?.data?.token) {
-          const newToken = res.data.data.token;
-          sessionStorage.setItem('token', newToken);
-          socket.auth = { token: newToken };
-          socket.connect();
-        }
-      } catch (e) {
-        // Refresh token expired or revoked
-      }
-    };
-
-    socket.on('connect', handleConnect);
-    socket.on('disconnect', handleDisconnect);
-    socket.on('token_expired', handleTokenExpired);
-
     return () => {
-      socket.off('connect', handleConnect);
-      socket.off('disconnect', handleDisconnect);
-      socket.off('token_expired', handleTokenExpired);
+      cleanupTokenSync();
+      socket.off('connect', connected);
+      socket.off('disconnect', disconnected);
     };
   }, []);
-
   return { socket, isConnected };
 };

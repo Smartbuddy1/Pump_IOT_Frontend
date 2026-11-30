@@ -13,7 +13,7 @@ const Login = () => {
   const { user, login } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
-  const redirectTarget = (typeof location.state?.from === 'string' && location.state.from.startsWith('/'))
+  const redirectTarget = (typeof location.state?.from === 'string' && location.state.from.startsWith('/') && !location.state.from.startsWith('//'))
     ? location.state.from
     : '/dashboard';
 
@@ -38,9 +38,9 @@ const Login = () => {
     setLoading(true);
 
     const cleanUsername = (username || '').trim();
-    const cleanPassword = (password || '').trim();
+    const rawPassword = password || '';
 
-    const result = await login(cleanUsername, cleanPassword);
+    const result = await login(cleanUsername, rawPassword);
     if (result && result.success) {
       navigate(redirectTarget, { replace: true });
     } else {
@@ -131,6 +131,7 @@ const Login = () => {
                 />
                 <button
                   type="button"
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
                   style={{ position: 'absolute', right: '1rem', top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center' }}
                   onClick={() => setShowPassword(!showPassword)}
                 >
@@ -146,7 +147,7 @@ const Login = () => {
                 style={{ color: 'var(--primary-color)', fontSize: '0.85rem', fontWeight: '500', textDecoration: 'none', display: 'flex', alignItems: 'center', gap: '0.25rem' }}
                 onClick={(e) => { 
                   e.preventDefault(); 
-                  alert("Please contact your administrator to reset your password."); 
+                  setError('Please contact your Super Admin or OMC administrator to reset your password.');
                 }}
               >
                 <LockKeyhole size={14} /> Forgot Password?

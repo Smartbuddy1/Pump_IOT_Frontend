@@ -16,13 +16,13 @@ export const createDefaultMachineFormData = (overrides = {}) => ({
   installDate: getTodayLocalYMD(),
   wifiName: '',
   wifiPassword: '',
-  liveTemp: '28',
-  liveHumidity: '50',
-  liveWater: 'Normal',
-  liveOdour: '40',
-  liveNh3: '22',
-  liveH2s: '14',
-  liveSmoke: '0',
+  liveTemp: '',
+  liveHumidity: '',
+  liveWater: '',
+  liveOdour: '',
+  liveNh3: '',
+  liveH2s: '',
+  liveSmoke: '',
   tempLimitLow: '20',
   tempLimitMedium: '30',
   tempLimitDanger: '41',
@@ -49,7 +49,7 @@ const LIMIT_GROUPS = [
     title: 'Temp Alert Trigger (°C Limits)',
     lowField: 'tempLimitLow',
     lowDefault: '20',
-    lowLabel: () => 'Low Alert (≤20°C)',
+    lowLabel: (val) => `Low Alert (≤${val || '20'}°C)`,
     lowOptions: [
       { value: '10', label: '10°C' },
       { value: '12', label: '12°C' },
@@ -59,7 +59,7 @@ const LIMIT_GROUPS = [
     ],
     dangerField: 'tempLimitDanger',
     dangerDefault: '41',
-    dangerLabel: () => 'Danger Alert (≥41°C)',
+    dangerLabel: (val) => `Danger Alert (≥${val || '41'}°C)`,
     dangerOptions: [
       { value: '41', label: '41°C' },
       { value: '42', label: '42°C' },
@@ -73,7 +73,7 @@ const LIMIT_GROUPS = [
     title: 'Humidity Alert Trigger (% Limits)',
     lowField: 'humidityLimitLow',
     lowDefault: '35',
-    lowLabel: () => 'Low Alert (≤35%)',
+    lowLabel: (val) => `Low Alert (≤${val || '35'}%)`,
     lowOptions: [
       { value: '20', label: '20%' },
       { value: '25', label: '25%' },
@@ -82,7 +82,7 @@ const LIMIT_GROUPS = [
     ],
     dangerField: 'humidityLimitDanger',
     dangerDefault: '76',
-    dangerLabel: () => 'Danger Alert (≥76%)',
+    dangerLabel: (val) => `Danger Alert (≥${val || '76'}%)`,
     dangerOptions: [
       { value: '76', label: '76%' },
       { value: '80', label: '80%' },
@@ -251,12 +251,13 @@ export const RegisterMachineFormFields = ({
               onChange={(e) => {
                 const selectedOmc = e.target.value;
                 const filteredRos = roList.filter(ro => !selectedOmc || String(ro.omc_id || ro.omcId) === String(selectedOmc));
-                const newRoId = filteredRos.length > 0 ? String(filteredRos[0].id) : '';
-                setFormData({
-                  ...formData,
+                const firstActiveRo = filteredRos.find(ro => String(ro.status || '').toLowerCase() !== 'inactive');
+                const newRoId = firstActiveRo ? String(firstActiveRo.id) : (filteredRos[0] ? String(filteredRos[0].id) : '');
+                setFormData(prev => ({
+                  ...prev,
                   omcId: selectedOmc,
-                  roId: mode === 'add' ? newRoId : formData.roId
-                });
+                  roId: mode === 'add' ? newRoId : prev.roId
+                }));
               }}
               style={{
                 width: '100%',
@@ -567,6 +568,7 @@ export const RegisterMachineFormFields = ({
               style={{ width: '100%', padding: '0.75rem 1rem', borderRadius: '8px', border: '1px solid #3b82f6', background: 'rgba(59,130,246,0.05)', color: 'var(--text-primary)', fontWeight: '600', cursor: 'pointer' }}
             >
               <option value="Low">Low Water</option>
+              <option value="Disabled">Disabled (Off)</option>
             </select>
           </div>
         </>

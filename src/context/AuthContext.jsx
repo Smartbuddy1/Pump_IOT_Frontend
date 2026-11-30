@@ -1,6 +1,7 @@
 import React, { createContext, useState, useContext, useEffect } from 'react';
 import axios from 'axios';
 import { socket, disconnectSocket } from '../hooks/useSocket';
+import { isTokenMatchingUser } from '../services/api';
 
 const AuthContext = createContext(null);
 
@@ -31,9 +32,12 @@ export const AuthProvider = ({ children }) => {
       }
       try {
         const parsedUser = JSON.parse(storedUser);
-        if (parsedUser) {
+        if (parsedUser && isTokenMatchingUser(token, parsedUser)) {
           setUser(parsedUser);
           axios.defaults.headers.common['Authorization'] = `Bearer ${token}`;
+        } else {
+          sessionStorage.removeItem('token');
+          sessionStorage.removeItem('user');
         }
       } catch (err) {
         sessionStorage.removeItem('token');
@@ -58,7 +62,7 @@ export const AuthProvider = ({ children }) => {
         username: cleanUser,
         mobile: cleanUser,
         password: cleanPass
-      });
+      }, { withCredentials: true });
 
       const resData = response.data?.data || response.data;
       const token = resData?.token;
@@ -74,6 +78,9 @@ export const AuthProvider = ({ children }) => {
           role: userData.role || 'User',
           omcId: userData.omcId ?? userData.omc_id ?? null,
           roId: userData.roId ?? userData.ro_id ?? null,
+          logo: userData.logo || null,
+          roName: userData.roName ?? userData.ro_name ?? null,
+          omcName: userData.omcName ?? userData.omc_name ?? null,
         };
         sessionStorage.setItem('token', token);
         sessionStorage.setItem('user', JSON.stringify(normalizedUser));
@@ -106,14 +113,20 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
-  const logout = () => {
-    disconnectSocket();
-    sessionStorage.removeItem('token');
-    sessionStorage.removeItem('user');
-    localStorage.removeItem('token');
-    localStorage.removeItem('user');
-    delete axios.defaults.headers.common['Authorization'];
-    setUser(null);
+  const logout = async () => {
+    try {
+      await axios.post(API_BASE + '/auth/logout', {}, { withCredentials: true });
+    } catch {
+      // Clear local session even if backend is unreachable or session already expired
+    } finally {
+      disconnectSocket();
+      sessionStorage.removeItem('token');
+      sessionStorage.removeItem('user');
+      localStorage.removeItem('token');
+      localStorage.removeItem('user');
+      delete axios.defaults.headers.common['Authorization'];
+      setUser(null);
+    }
   };
 
   return (

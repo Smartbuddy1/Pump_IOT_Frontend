@@ -24,7 +24,6 @@ const CreateOMC = () => {
   const itemsPerPage = 10;
   const [loading, setLoading] = useState(false);
   const [generatedCredentials, setGeneratedCredentials] = useState(null);
-  const [showViewPassword, setShowViewPassword] = useState(false);
   const [showFormPassword, setShowFormPassword] = useState(false);
 
   const [omcs, setOmcs] = useState([]);
@@ -65,6 +64,7 @@ const CreateOMC = () => {
       }
     } catch (error) {
       console.error('Error fetching OMCs:', error);
+      toast.error(error.response?.data?.message || 'Unable to load OMCs.');
     } finally {
       setLoading(false);
     }
@@ -130,7 +130,6 @@ const CreateOMC = () => {
   const openModal = (type, item = null) => {
     setModalType(type);
     setSelectedItem(item);
-    setShowViewPassword(false);
     setShowFormPassword(false);
     if (type === 'edit' && item) {
       setFormData({
@@ -146,7 +145,6 @@ const CreateOMC = () => {
     setModalType(null);
     setSelectedItem(null);
     setOpenedFromDashboard(false);
-    setShowViewPassword(false);
     setShowFormPassword(false);
     setFormData({ id: '', name: '', location: '', contact: '', contact_password: '' });
   };
@@ -205,7 +203,7 @@ const CreateOMC = () => {
       if (modalType === 'add') {
         const res = await api.post('/omc', {
           name: formData.name.trim(),
-          location: formData.location,
+          location: String(formData.location || '').trim(),
           contact: cleanContact,
           contact_password: formData.contact_password.trim()
         });
@@ -221,7 +219,7 @@ const CreateOMC = () => {
       } else if (modalType === 'edit') {
         const payload = {
           name: formData.name.trim(),
-          location: formData.location,
+          location: String(formData.location || '').trim(),
           contact: cleanContact
         };
         // Only include contact_password if a new password was actually entered
@@ -261,11 +259,12 @@ const CreateOMC = () => {
       await fetchOMCs();
       window.dispatchEvent(new CustomEvent('app_data_updated', { detail: { resource: 'omc', method: 'delete' } }));
       window.dispatchEvent(new Event('storage'));
+      setCurrentPage(1);
       toast.success(`OMC "${item.name}" deleted successfully!`);
       closeModal();
     } catch (error) {
       console.error('Error deleting OMC:', error);
-      toast.error('Failed to delete OMC.');
+      toast.error(error.response?.data?.message || 'Failed to delete OMC.');
     }
   };
 
@@ -374,7 +373,7 @@ const CreateOMC = () => {
                   <td style={{ padding: '1rem 1.5rem', fontWeight: '600', color: 'var(--text-primary)' }}>{displayId}</td>
                   <td style={{ padding: '1rem 1.5rem', display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
                     <div style={{ width: '36px', height: '36px', borderRadius: '50%', backgroundColor: '#e0e7ff', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#4f46e5', fontWeight: 'bold' }}>
-                      {omc.name.charAt(0)}
+                      {String(omc.name || 'O').charAt(0)}
                     </div>
 
                     {omc.name}
@@ -627,36 +626,11 @@ const CreateOMC = () => {
                   </div>
                   <div className="view-detail-row" style={{ alignItems: 'center' }}>
                     <div className="view-detail-label">Password</div>
-                    <div className="view-detail-value" style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
-                      <button
-                        type="button"
-                        onClick={() => setShowViewPassword(!showViewPassword)}
-                        style={{
-                          background: 'none',
-                          border: 'none',
-                          cursor: 'pointer',
-                          padding: '2px',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          color: showViewPassword ? '#4f46e5' : 'var(--text-secondary)',
-                          borderRadius: '4px',
-                          transition: 'color 0.2s'
-                        }}
-                        title={showViewPassword ? "Hide Password" : "Show Password"}
-                      >
-                        {showViewPassword ? <EyeOff size={18} /> : <Eye size={18} />}
-                      </button>
-                      <span style={{ 
-                        fontFamily: showViewPassword ? 'inherit' : 'monospace', 
-                        letterSpacing: showViewPassword ? 'normal' : '2px', 
-                        fontWeight: showViewPassword ? '600' : 'bold',
-                        fontSize: showViewPassword ? '0.875rem' : '1.1rem'
-                      }}>
-                        {showViewPassword ? (selectedItem.contact_password || '********') : '••••••••'}
+                    <div className="view-detail-value">
+                      <span style={{ color: 'var(--text-secondary)', fontSize: '0.85rem' }}>
+                        Encrypted (Set on creation; use Edit to reset)
                       </span>
                     </div>
-
                   </div>
                 </div>
               </div>

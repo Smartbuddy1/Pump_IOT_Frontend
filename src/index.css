@@ -31,6 +31,8 @@
   --table-hover: rgba(241, 245, 249, 0.5);
   --table-header-bg: rgba(241, 245, 249, 0.7);
   --shadow-color: rgba(0, 0, 0, 0.05);
+  --danger-color: #dc2626;
+  --bg-danger: rgba(239, 68, 68, 0.1);
 }
 
 [data-theme='dark'] {
@@ -47,6 +49,8 @@
   --table-hover: rgba(51, 65, 85, 0.5);
   --table-header-bg: rgba(15, 23, 42, 0.7);
   --shadow-color: rgba(0, 0, 0, 0.2);
+  --danger-color: #f87171;
+  --bg-danger: rgba(239, 68, 68, 0.18);
 
   /* Full Slate Palette Inversion for Dark Mode */
   --slate-50: #020617;
@@ -1044,7 +1048,7 @@ button {
 
 .quick-action-card:hover {
   border-color: var(--primary-color);
-  background: linear-gradient(to right, white, var(--slate-50));
+  background: linear-gradient(to right, var(--surface-bg), var(--hover-bg));
   transform: translateY(-3px);
   box-shadow: 0 10px 25px -5px rgba(59, 130, 246, 0.2);
 }
@@ -1587,7 +1591,8 @@ button {
   }
 }
 
-.animate-spin {
+.animate-spin,
+.spin {
   animation: spin 1s linear infinite;
 }
 

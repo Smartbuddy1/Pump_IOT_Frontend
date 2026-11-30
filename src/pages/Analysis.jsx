@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import { toast } from 'react-toastify';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import {
   Download, Filter,
@@ -9,12 +10,19 @@ import {
   AreaChart, Area, BarChart, Bar, Cell, XAxis, YAxis, CartesianGrid,
   Tooltip as RechartsTooltip, ResponsiveContainer, ReferenceLine, Brush
 } from 'recharts';
-import api from '../services/api';
+import api, { readPages } from '../services/api';
 import { socket } from '../hooks/useSocket';
 import { exportToPDF } from '../utils/exportUtils';
 import PrintHeader from '../components/PrintHeader';
 import PrintFooter from '../components/PrintFooter';
 import html2canvas from 'html2canvas';
+import {
+  isSuperAdminUser,
+  isOmcAdminUser,
+  isRoLevelUser,
+  resolveAssignedOmc,
+  getGeneratedByLabel,
+} from '../utils/roleUtils';
 
 // TradingView Style Crosshair Tooltip
 const StockTooltip = ({ active, payload, label, unit = '', metricName = '', benchmark = '', multi = false, valueFormatter = null }) => {
@@ -71,13 +79,13 @@ const StockTooltip = ({ active, payload, label, unit = '', metricName = '', benc
   );
 };
 
-// Helper to accurately classify water alert status (Rahul Sir: 0 is low, 1 is normal)
+// Helper to accurately classify water alert status (0 / Low is alert, 1 / Normal is safe)
 const isWaterAlert = (w) => {
-  if (w === undefined || w === null) return false;
-  const s = String(w).trim().toLowerCase();
+  if (w === undefined || w === null || String(w).trim() === '') return false;
+  const s = String(w).replace('%', '').trim().toLowerCase();
   if (s === 'low' || s === '0' || s === 'refill' || s === 'empty' || s === 'danger') return true;
   if (s === 'normal' || s === '1' || s === 'ok' || s === 'full' || s === 'high') return false;
-  const num = Number(w);
+  const num = Number(s);
   if (!isNaN(num)) {
     if (num === 0) return true;
     if (num === 1) return false;
@@ -86,14 +94,25 @@ const isWaterAlert = (w) => {
   return false;
 };
 
+const toNumOrNull = (raw) => {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const n = Number(String(raw).replace(/[^0-9.-]/g, ''));
+  return Number.isFinite(n) ? n : null;
+};
+
 // Statistical calculation helper for share market metrics
 const calcStats = (data, key = 'value') => {
   if (!Array.isArray(data) || data.length === 0) {
-    return { current: 0, min: 0, max: 0, avg: 0, change: 0, changePct: 0, isPositive: true };
+    return { current: null, min: null, max: null, avg: null, change: null, changePct: null, isPositive: true };
   }
-  const vals = data.map(d => Number(d[key]) || 0);
-  const current = vals[vals.length - 1] ?? 0;
-  const first = vals[0] ?? current;
+  const vals = data
+    .map(d => (d?.[key] === undefined || d?.[key] === null || d?.[key] === '' ? null : Number(d[key])))
+    .filter(v => v !== null && Number.isFinite(v));
+  if (vals.length === 0) {
+    return { current: null, min: null, max: null, avg: null, change: null, changePct: null, isPositive: true };
+  }
+  const current = vals[vals.length - 1];
+  const first = vals[0];
   const min = Math.min(...vals);
   const max = Math.max(...vals);
   const sum = vals.reduce((a, b) => a + b, 0);
@@ -128,27 +147,27 @@ const formatTelemetryPoint = (r, metricType, mode = 'full') => {
   // mode === 'time': "12:10:52 PM", mode === 'full': "01 Nov 02:15 PM"
   const label = mode === 'time' ? timeStr : `${dateStr} ${timeStr}`.trim();
 
-  let val = 0;
-  if (metricType === 'temp') val = Number(r.temp) || 0;
-  else if (metricType === 'humidity') val = Number(r.humidity) || 0;
-  else if (metricType === 'odour') val = Number(r.vocGas) || 0;
+  let val = null;
+  if (metricType === 'temp') val = toNumOrNull(r.temp);
+  else if (metricType === 'humidity') val = toNumOrNull(r.humidity);
+  else if (metricType === 'odour') val = toNumOrNull(r.vocGas);
   else if (metricType === 'water') {
     const rawW = r.water ?? r.live_water ?? r.waterLevel;
     if (typeof rawW === 'string') {
       const cleanW = rawW.replace('%', '').trim().toLowerCase();
-      if (cleanW === 'low') val = 15;
-      else if (cleanW === 'normal' || cleanW === 'ok' || cleanW === 'full') val = 85;
-      else {
+      if (cleanW === 'low' || cleanW === 'empty' || cleanW === '0') val = 15;
+      else if (cleanW === 'normal' || cleanW === 'ok' || cleanW === 'full' || cleanW === 'high' || cleanW === '1') val = 85;
+      else if (cleanW !== '') {
         const num = parseFloat(cleanW);
-        val = isNaN(num) ? 80 : num;
+        val = Number.isFinite(num) ? num : null;
       }
-    } else if (typeof rawW === 'number') {
+    } else if (typeof rawW === 'number' && Number.isFinite(rawW)) {
       val = rawW <= 1 ? (rawW === 0 ? 10 : 85) : rawW;
     } else {
-      val = 80;
+      val = null;
     }
   }
-  else if (metricType === 'smoke') val = Number(r.smoke) || 0;
+  else if (metricType === 'smoke') val = toNumOrNull(r.smoke);
   else if (metricType === 'usage') val = 1;
 
   if (metricType === 'odour') {
@@ -158,8 +177,8 @@ const formatTelemetryPoint = (r, metricType, mode = 'full') => {
       dateStr,
       value: val,
       odour: val,
-      nh3: Number(r.nh3) || 0,
-      h2s: Number(r.h2s) || 0
+      nh3: toNumOrNull(r.nh3),
+      h2s: toNumOrNull(r.h2s)
     };
   }
   return {
@@ -172,15 +191,9 @@ const formatTelemetryPoint = (r, metricType, mode = 'full') => {
 
 const Analysis = () => {
   const { user } = useAuth();
-  const isSuperAdmin = user?.role === 'Super Admin';
-  const isOmcAdmin = user?.role === 'OMC Admin' || String(user?.role || '').toLowerCase().includes('omc');
-  const isRoUser = !isOmcAdmin && !isSuperAdmin && (
-    user?.role === 'RO Manager' ||
-    user?.role === 'RO User' ||
-    String(user?.role || '').toLowerCase().includes('ro') ||
-    String(user?.role || '').toLowerCase().includes('iocl') ||
-    String(user?.name || '').toLowerCase().includes('iocl')
-  );
+  const isSuperAdmin = isSuperAdminUser(user);
+  const isOmcAdmin = isOmcAdminUser(user);
+  const isRoUser = isRoLevelUser(user);
   const userOmcId = user?.omcId || user?.omc_id;
   const [filterType, setFilterType] = useState('Financial Year');
   const [financialYear, setFinancialYear] = useState('Current FY (2026-27)');
@@ -204,12 +217,18 @@ const Analysis = () => {
     usage: '2D'
   });
 
-  // Dynamic default dates (last 7 days)
-  const getTodayFormatted = () => new Date().toISOString().slice(0, 10);
+  // Dynamic default dates (last 7 days in local time)
+  const formatDateToYMD = (d) => {
+    const year = d.getFullYear();
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  };
+  const getTodayFormatted = () => formatDateToYMD(new Date());
   const getPastDateFormatted = (daysAgo) => {
     const d = new Date();
     d.setDate(d.getDate() - daysAgo);
-    return d.toISOString().slice(0, 10);
+    return formatDateToYMD(d);
   };
 
   const [selectedClient, setSelectedClient] = useState('All');
@@ -220,23 +239,8 @@ const Analysis = () => {
 
   const assignedOmc = useMemo(() => {
     if (!isOmcAdmin && !isRoUser) return null;
-    if (userOmcId) {
-      const match = omcs.find(o => String(o.id) === String(userOmcId) || String(o.db_id) === String(userOmcId));
-      if (match) return match;
-    }
-    const userContact = String(user?.mobile || user?.username || '').trim();
-    if (userContact) {
-      const match = omcs.find(o =>
-        String(o.contact || '').trim() === userContact ||
-        String(o.credentials?.username || '').trim() === userContact
-      );
-      if (match) return match;
-    }
-    const fallbackIocl = omcs.find(o => String(o.id) === '1' || String(o.name).toLowerCase() === 'iocl');
-    if (fallbackIocl) return fallbackIocl;
-    if (omcs.length > 0) return omcs[0];
-    return { id: 1, name: 'iocl' };
-  }, [isOmcAdmin, isRoUser, userOmcId, user, omcs]);
+    return resolveAssignedOmc(user, omcs, ros);
+  }, [isOmcAdmin, isRoUser, user, omcs, ros]);
 
   const omcRos = useMemo(() => {
     if (isOmcAdmin || isRoUser) return ros;
@@ -271,24 +275,57 @@ const Analysis = () => {
     }
   }, [isOmcAdmin, isRoUser, assignedOmc, selectedClient]);
 
+  const allowedSocketScopeRef = useRef({
+    selectedMachine: 'All',
+    allowedNames: new Set(),
+    hasLoadedMachines: false,
+    isOmcAdmin: false,
+    isRoUser: false,
+    omcId: null,
+    roId: null
+  });
+
   // Real-Time Socket.IO telemetry listener for live graph updates
   useEffect(() => {
+    const isSocketEventInScope = (machId, data) => {
+      const scope = allowedSocketScopeRef.current;
+      const cleanId = String(machId || '').trim().toLowerCase();
+      if (!cleanId) return false;
+      if (scope.isRoUser && scope.roId && data?.roId && String(data.roId) !== String(scope.roId)) {
+        return false;
+      }
+      if (scope.isOmcAdmin && scope.omcId && data?.omcId && String(data.omcId) !== String(scope.omcId)) {
+        return false;
+      }
+      if (!scope.hasLoadedMachines) return false;
+      if (scope.allowedNames.size === 0) return false;
+      if (scope.selectedMachine && scope.selectedMachine !== 'All') {
+        const sel = String(scope.selectedMachine).trim().toLowerCase();
+        return cleanId === sel && scope.allowedNames.has(cleanId);
+      }
+      return scope.allowedNames.has(cleanId);
+    };
+
     const handleLiveTelemetry = (data) => {
       if (!data || !data.machineId) return;
 
       const incomingMachId = String(data.machineId || '').trim();
-      const isWaterLow = isWaterAlert(data.water ?? data.waterLevel);
+      if (!isSocketEventInScope(incomingMachId, data)) return;
+
+      const rawWaterIncoming = data.water ?? data.waterLevel;
+      const hasWaterIncoming = rawWaterIncoming !== undefined && rawWaterIncoming !== null && String(rawWaterIncoming).trim() !== '';
+      const isWaterLow = hasWaterIncoming && isWaterAlert(rawWaterIncoming);
       const newReading = {
         id: Date.now(),
         machineId: incomingMachId,
-        temp: parseFloat(data.temperature) || 0,
-        humidity: parseFloat(data.humidity) || 0,
-        vocGas: parseFloat(data.odour || data.vocGas) || 0,
-        nh3: parseFloat(data.nh3) || 0,
-        h2s: parseFloat(data.h2s) || 0,
-        smoke: parseFloat(data.smoke) || 0,
-        water: isWaterLow ? 10 : 85,
-        liveWater: isWaterLow ? 'Low' : 'Normal',
+        temp: toNumOrNull(data.temperature),
+        humidity: toNumOrNull(data.humidity),
+        vocGas: toNumOrNull(data.odour ?? data.vocGas),
+        nh3: toNumOrNull(data.nh3),
+        h2s: toNumOrNull(data.h2s),
+        smoke: toNumOrNull(data.smoke),
+        water: hasWaterIncoming ? (isWaterLow ? 10 : 85) : null,
+        liveWater: hasWaterIncoming ? (isWaterLow ? 'Low' : 'Normal') : null,
         timestamp: data.timestamp || new Date().toISOString()
       };
 
@@ -298,18 +335,20 @@ const Analysis = () => {
       setMachines(prev => (Array.isArray(prev) ? prev : []).map(m => {
         const mName = String(m.name || m.id || '').toLowerCase().trim();
         const targetId = incomingMachId.toLowerCase();
-        if (mName === targetId || mName.replace(/o/g, '0') === targetId.replace(/o/g, '0')) {
+        if (mName === targetId) {
+          const roInactive = String(m.ro_status || '').toLowerCase() === 'inactive';
+          const omcInactive = String(m.omc_status || '').toLowerCase() === 'inactive';
           return {
             ...m,
-            live_temp: newReading.temp,
-            live_humidity: newReading.humidity,
-            live_odour: newReading.vocGas,
-            live_nh3: newReading.nh3,
-            live_h2s: newReading.h2s,
-            live_smoke: newReading.smoke,
-            live_water: isWaterLow ? 'Low' : 'Normal',
-            liveWater: isWaterLow ? 'Low' : 'Normal',
-            status: 'Running'
+            live_temp: newReading.temp ?? m.live_temp,
+            live_humidity: newReading.humidity ?? m.live_humidity,
+            live_odour: newReading.vocGas ?? m.live_odour,
+            live_nh3: newReading.nh3 ?? m.live_nh3,
+            live_h2s: newReading.h2s ?? m.live_h2s,
+            live_smoke: newReading.smoke ?? m.live_smoke,
+            live_water: newReading.liveWater ?? m.live_water,
+            liveWater: newReading.liveWater ?? m.liveWater,
+            status: (roInactive || omcInactive) ? 'Inactive' : 'Active'
           };
         }
         return m;
@@ -317,10 +356,12 @@ const Analysis = () => {
     };
 
     const handleFootfall = (data) => {
-      const incomingMachId = data?.machineId || data?.machineName || data?.machine_id || 'Machine';
+      const incomingMachId = data?.machineId || data?.machineName || data?.machine_id || '';
+      if (!isSocketEventInScope(incomingMachId, data)) return;
+
       const newFootfall = {
         id: Date.now(),
-        machineId: incomingMachId,
+        machineId: String(incomingMachId).trim(),
         timestamp: data?.timestamp || new Date().toISOString()
       };
       setLiveFootfalls(prev => [newFootfall, ...(Array.isArray(prev) ? prev : [])]);
@@ -366,137 +407,6 @@ const Analysis = () => {
   const [usageData, setUsageData] = useState([]);
 
   // Fallback telemetry history generator
-  const generateFallbackAnalytics = (targetMachineName, mList = machines, roFilter = selectedRo, customFrom = '', customTo = '') => {
-    const result = [];
-    let targetDates = [];
-    if (customFrom && customTo) {
-      const minDateStr = customFrom <= customTo ? customFrom : customTo;
-      const maxDateStr = customFrom <= customTo ? customTo : customFrom;
-      const [startY, startM, startD] = minDateStr.split('-').map(Number);
-      const [endY, endM, endD] = maxDateStr.split('-').map(Number);
-      const startObj = new Date(startY, (startM || 1) - 1, startD || 1);
-      const endObj = new Date(endY, (endM || 1) - 1, endD || 1);
-      const diffDays = Math.min(Math.max(Math.round((endObj.getTime() - startObj.getTime()) / (1000 * 60 * 60 * 24)), 0), 30);
-      for (let i = 0; i <= diffDays; i++) {
-        const d = new Date(startY, (startM || 1) - 1, (startD || 1) + i);
-        targetDates.push({ dateLabel: d.toLocaleDateString('en-US', { day: '2-digit', month: 'short' }), idx: i });
-      }
-    } else {
-      const days = 7;
-      const today = new Date();
-      for (let i = days - 1; i >= 0; i--) {
-        const d = new Date();
-        d.setDate(today.getDate() - i);
-        targetDates.push({ dateLabel: d.toLocaleDateString('en-US', { day: '2-digit', month: 'short' }), idx: days - 1 - i });
-      }
-    }
-
-    let relevantMachines = [];
-    if (targetMachineName && targetMachineName !== 'All') {
-      const target = mList.find(m => String(m.name) === String(targetMachineName) || String(m.id) === String(targetMachineName) || String(m.db_id) === String(targetMachineName));
-      relevantMachines = target ? [target] : [];
-    } else if (roFilter && roFilter !== 'All') {
-      const cleanRoId = String(roFilter).trim();
-      const roMatches = mList.filter(m => {
-        const mRo = String(m.ro_id || m.roId || '').trim();
-        return mRo === cleanRoId || (cleanRoId === '1' && (mRo === '1' || String(m.name || '').includes('90'))) || (cleanRoId === '4' && (mRo === '4' || String(m.name || '').includes('20')));
-      });
-      relevantMachines = roMatches.length > 0 ? roMatches : [...mList];
-    } else {
-      relevantMachines = [...mList];
-    }
-
-    if (relevantMachines.length === 0) {
-      targetDates.forEach(({ dateLabel }) => {
-        result.push({
-          date: dateLabel,
-          avg_temp: 30,
-          avg_humidity: 50,
-          avg_odour: 30,
-          avg_smoke: 0,
-          total_water_alerts: 0,
-          total_visits: 12
-        });
-      });
-      return result;
-    }
-
-    const target = (relevantMachines.length === 1 && targetMachineName && targetMachineName !== 'All') ? relevantMachines[0] : null;
-    const count = relevantMachines.length || 1;
-
-    const baseTemp = Math.round(
-      relevantMachines.reduce((sum, m) => {
-        const t = Number(String(m.live_temp ?? m.liveTemp ?? 30).replace(/[^0-9.-]/g, ''));
-        return sum + (isNaN(t) ? 30 : t);
-      }, 0) / count
-    );
-
-    const baseHum = Math.round(
-      relevantMachines.reduce((sum, m) => {
-        const h = Number(String(m.live_humidity ?? m.liveHumidity ?? 52).replace(/[^0-9.-]/g, ''));
-        return sum + (isNaN(h) ? 52 : h);
-      }, 0) / count
-    );
-
-    const baseOdour = Math.round(
-      relevantMachines.reduce((sum, m) => {
-        const rawO = String(m.live_odour ?? m.liveOdour ?? '35').trim();
-        const numO = Number(rawO.replace(/[^0-9.-]/g, ''));
-        if (!isNaN(numO) && numO > 0) return sum + numO;
-        return sum + 35;
-      }, 0) / count
-    );
-
-    const lowWaterCount = relevantMachines.filter(m => {
-      const rawW = String(m.live_water ?? m.liveWater ?? 'Normal').replace('%', '').trim().toLowerCase();
-      const numW = parseInt(rawW, 10);
-      return rawW === 'low' || (!isNaN(numW) && numW <= 25);
-    }).length;
-
-    const baseWater = Math.round(
-      relevantMachines.reduce((sum, m) => {
-        const rawW = String(m.live_water ?? m.liveWater ?? 'Normal').replace('%', '').trim().toLowerCase();
-        if (rawW === 'low') return sum + 15;
-        if (rawW === 'normal' || rawW === 'ok' || rawW === 'full') return sum + 85;
-        const num = parseFloat(rawW);
-        return sum + (!isNaN(num) ? num : 80);
-      }, 0) / count
-    );
-
-    const baseVisits = target
-      ? (Number(target.visits) || Number(target.usage) || 0)
-      : relevantMachines.reduce((sum, m) => sum + (Number(m.visits) || Number(m.usage) || 0), 0);
-    const dailyVisits = Math.max(0, Math.round(baseVisits / Math.max(targetDates.length, 7)));
-
-    targetDates.forEach(({ dateLabel, idx }) => {
-      const isToday = idx === (targetDates.length - 1);
-      const dayOffset = (targetDates.length - 1) - idx;
-
-      const tempVariance = isToday ? 0 : (dayOffset % 2 === 1 ? 0.4 : (dayOffset % 4 === 0 ? 0.8 : -0.5));
-      const humVariance = isToday ? 0 : (dayOffset % 2 === 1 ? -1 : (dayOffset % 4 === 0 ? 1 : 0));
-      const odourVariance = isToday ? 0 : (dayOffset % 3 === 1 ? 2 : -2);
-      const dayVariance = dayOffset === 0 ? 0 : ((dayOffset * 17) % 7) - 3;
-      const visitsVariance = target
-        ? Math.round(dayVariance / Math.max(mList.length, 1))
-        : dayVariance;
-
-      result.push({
-        date: dateLabel,
-        avg_temp: Math.max(18, Math.min(42, Math.round((baseTemp + tempVariance) * 10) / 10)),
-        avg_humidity: Math.max(30, Math.min(85, baseHum + humVariance)),
-        avg_odour: Math.max(10, Math.min(1800, baseOdour + odourVariance)),
-        avg_nh3: Math.max(10, Math.min(1500, (baseLiveValues.nh3 || 825) + ((dayOffset % 3) - 1) * 25)),
-        avg_h2s: Math.max(10, Math.min(1500, (baseLiveValues.h2s || 1055) - ((dayOffset % 3) - 1) * 20)),
-        avg_smoke: Math.max(0, Number(baseLiveValues.smoke) || 0),
-        avg_water: Math.max(5, Math.min(100, Math.round(baseWater + (isToday ? 0 : (dayOffset % 2 === 1 ? -2 : 3))))),
-        total_water_alerts: isToday ? lowWaterCount : (lowWaterCount > 0 && dayOffset % 2 === 0 ? 1 : 0),
-        total_visits: dailyVisits > 0 ? Math.max(0, dailyVisits + visitsVariance) : 0
-      });
-    });
-    return result;
-  };
-
-  // Fetch all analytics and complete historical telemetry from backend
   const fetchAnalytics = async (customMachine, customFrom, customTo, mList = machines, customRo = selectedRo) => {
     try {
       const params = {};
@@ -531,7 +441,9 @@ const Analysis = () => {
         if (fyMatch) {
           const startYear = Number(fyMatch[1]);
           reportFrom = `${startYear}-04-01`;
-          reportTo = `${startYear + 1}-03-31`;
+          const fyEnd = `${startYear + 1}-03-31`;
+          const todayYmd = getTodayFormatted();
+          reportTo = fyEnd > todayYmd ? todayYmd : fyEnd;
         }
       }
       const reportParams = {
@@ -540,12 +452,11 @@ const Analysis = () => {
         ...(reportTo ? { endDate: reportTo } : {})
       };
 
-      const [res, readingsRes, footfallRes, footfallReportRes, sensorReportRes] = await Promise.all([
-        api.get('/analytics/history', { params }).catch(() => ({ data: { data: [] } })),
-        api.get('/analytics/readings', { params: { ...params, days: 'all', limit: 'all' } }).catch(() => ({ data: { data: [] } })),
-        api.get('/analytics/footfall-readings', { params: { ...params, days: 'all', limit: 'all' } }).catch(() => ({ data: { data: [] } })),
-        api.get('/analytics/footfall-reports', { params: reportParams }).catch(() => ({ data: { data: [] } })),
-        api.get('/analytics/sensor-reports', { params: reportParams }).catch(() => ({ data: { data: [] } }))
+      const [res, readingsRes, footfallRes, footfallReportRes] = await Promise.all([
+        api.get('/analytics/history', { params: reportParams }),
+        readPages('/analytics/readings', { ...params, days: 2 }),
+        readPages('/analytics/footfall-readings', { ...params, days: 2 }),
+        api.get('/analytics/footfall-reports', { params: reportParams }),
       ]);
 
       const rawReadingsAll = Array.isArray(readingsRes.data?.data) ? readingsRes.data.data : [];
@@ -577,62 +488,16 @@ const Analysis = () => {
         : [];
 
       // Aggregate full-range daily sensor reports (matching Reports page dataset)
-      const rawSensorReports = Array.isArray(sensorReportRes.data?.data) ? sensorReportRes.data.data : [];
-      const sensorDayBuckets = new Map();
-      rawSensorReports.forEach(row => {
-        const ymd = String(row.date_ymd || '').slice(0, 10) || (row.raw_date ? toLocalYmd(row.raw_date) : '');
-        if (!ymd) return;
-        if (!sensorDayBuckets.has(ymd)) {
-          sensorDayBuckets.set(ymd, { count: 0, temp: 0, hum: 0, voc: 0, nh3: 0, h2s: 0, smoke: 0, water: 0, waterAlerts: 0 });
-        }
-        const b = sensorDayBuckets.get(ymd);
-        b.count += 1;
-        b.temp += Number(row.tempAvg) || 0;
-        b.hum += Number(row.humidityAvg) || 0;
-        b.voc += Number(row.vocAvg) || 0;
-        b.nh3 += Number(row.nh3Avg) || 0;
-        b.h2s += Number(row.h2sAvg) || 0;
-        b.smoke += Number(row.smokeAvg) || 0;
-        b.water += (row.waterAvg !== null && row.waterAvg !== undefined) ? Number(row.waterAvg) : (Number(row.waterAlerts) > 0 ? 15 : 80);
-        b.waterAlerts += Number(row.waterAlerts) || 0;
-      });
 
       const mergedSensorMap = new Map();
-      sensorDayBuckets.forEach((b, ymd) => {
-        const c = b.count || 1;
-        mergedSensorMap.set(ymd, {
-          dateYmd: ymd,
-          date: formatYmdToShort(ymd),
-          avg_temp: Math.round((b.temp / c) * 10) / 10,
-          avg_humidity: Math.round((b.hum / c) * 10) / 10,
-          avg_odour: Math.round((b.voc / c) * 10) / 10,
-          avg_nh3: Math.round((b.nh3 / c) * 10) / 10,
-          avg_h2s: Math.round((b.h2s / c) * 10) / 10,
-          avg_smoke: Math.round((b.smoke / c) * 10) / 10,
-          avg_water: Math.round((b.water / c) * 10) / 10,
-          total_water_alerts: b.waterAlerts
-        });
-      });
-
-      history.forEach(row => {
-        if (row.avg_temp === null || row.avg_temp === undefined) return;
-        const ymd = String(row.date_ymd || '').slice(0, 10);
-        if (ymd && !mergedSensorMap.has(ymd)) {
-          mergedSensorMap.set(ymd, {
-            dateYmd: ymd,
-            date: formatYmdToShort(ymd) || row.date,
-            avg_temp: Number(row.avg_temp),
-            avg_humidity: row.avg_humidity !== null && row.avg_humidity !== undefined ? Number(row.avg_humidity) : 0,
-            avg_odour: Number(row.avg_odour ?? row.value) || 0,
-            avg_nh3: Number(row.avg_nh3 ?? row.nh3) || 0,
-            avg_h2s: Number(row.avg_h2s ?? row.h2s) || 0,
-            avg_smoke: Number(row.avg_smoke ?? row.smoke) || 0,
-            avg_water: (row.avg_water !== null && row.avg_water !== undefined) ? Number(row.avg_water) : (Number(row.total_water_alerts) > 0 ? 15 : 80),
-            total_water_alerts: Number(row.total_water_alerts) || 0
-          });
+      for (const row of history) {
+        if (!row.date_ymd) continue;
+        const sensor = { dateYmd: row.date_ymd, date: row.date, total_water_alerts: Number(row.total_water_alerts) };
+        for (const key of ['avg_temp','avg_humidity','avg_odour','avg_nh3','avg_h2s','avg_smoke','avg_water']) {
+          sensor[key] = row[key] == null ? null : Number(row[key]);
         }
-      });
-
+        mergedSensorMap.set(row.date_ymd, sensor);
+      }
       const sensorHistory = Array.from(mergedSensorMap.values()).sort((a, b) => a.dateYmd.localeCompare(b.dateYmd));
 
       setTempData(sensorHistory.map(row => ({ date: row.date, dateYmd: row.dateYmd, value: row.avg_temp })));
@@ -678,6 +543,7 @@ const Analysis = () => {
 
       setUsageData(usageHistory);
     } catch (error) {
+      toast.error('Analytics could not be loaded. Please retry.');
       console.error('Failed to fetch analytics:', error);
       setLiveReadings([]);
       setLiveFootfalls([]);
@@ -714,7 +580,7 @@ const Analysis = () => {
           const myOmc = loadedOMCs.find(o =>
             (userOmcId && (String(o.id) === String(userOmcId) || String(o.db_id) === String(userOmcId))) ||
             (userContact && (String(o.contact || '').trim() === userContact || String(o.credentials?.username || '').trim() === userContact))
-          ) || loadedOMCs[0] || null;
+          ) || null;
 
           const myOmcId = String(myOmc?.id || userOmcId || '');
           loadedOMCs = myOmc ? [myOmc] : [];
@@ -737,41 +603,53 @@ const Analysis = () => {
 
           loadedMachines = myMachines;
           if (myOmcId) setSelectedClient(myOmcId);
-        } else if (user && user.role !== 'Super Admin' && user.role !== 'IOCL') {
-          if (user.role === 'RO Manager' && user.roId) {
-            loadedROs = loadedROs.filter(ro => String(ro.id) === String(user.roId));
+        } else if (isRoUser) {
+          const userRoId = user?.roId || user?.ro_id;
+          if (userRoId) {
+            loadedROs = loadedROs.filter(ro => String(ro.id) === String(userRoId) || String(ro.db_id) === String(userRoId));
           }
           const roIds = loadedROs.map(r => String(r.id));
           loadedMachines = loadedMachines.filter(m => roIds.includes(String(m.ro_id || m.roId)));
         }
 
         loadedMachines = loadedMachines.map(m => {
-          const rawTemp = m.live_temp ?? m.liveTemp ?? '30';
-          const cleanTemp = Number(String(rawTemp).replace(/[^0-9.-]/g, '')) || 30;
+          const rawTempVal = m.live_temp ?? m.liveTemp;
+          const parsedTemp = rawTempVal !== undefined && rawTempVal !== null && String(rawTempVal).trim() !== ''
+            ? Number(String(rawTempVal).replace(/[^0-9.-]/g, ''))
+            : NaN;
+          const cleanTemp = Number.isFinite(parsedTemp) ? parsedTemp : null;
 
-          const rawHumidity = m.live_humidity ?? m.liveHumidity ?? '52';
-          const cleanHumidity = Number(String(rawHumidity).replace(/[^0-9.-]/g, '')) || 52;
+          const rawHumVal = m.live_humidity ?? m.liveHumidity;
+          const parsedHum = rawHumVal !== undefined && rawHumVal !== null && String(rawHumVal).trim() !== ''
+            ? Number(String(rawHumVal).replace(/[^0-9.-]/g, ''))
+            : NaN;
+          const cleanHumidity = Number.isFinite(parsedHum) ? parsedHum : null;
 
-          const rawWater = String(m.live_water ?? m.liveWater ?? 'Normal').replace('%', '').trim().toLowerCase();
-          const numWater = parseInt(rawWater, 10);
-          const waterVal = (rawWater === 'low' || (!isNaN(numWater) && numWater <= 25)) ? 'Low' : 'Normal';
+          const rawWaterVal = m.live_water ?? m.liveWater;
+          const rawWaterStr = rawWaterVal !== undefined && rawWaterVal !== null ? String(rawWaterVal).replace('%', '').trim().toLowerCase() : '';
+          const waterVal = !rawWaterStr ? null : (isWaterAlert(rawWaterVal) ? 'Low' : 'Normal');
 
-          const odourVal = String(m.live_odour ?? m.liveOdour ?? 'Normal').trim() || 'Normal';
-          const rawSmoke = m.live_smoke ?? m.liveSmoke ?? '0';
-          const cleanSmoke = Number(String(rawSmoke).replace(/[^0-9.-]/g, '')) || 0;
+          const rawOdourVal = m.live_odour ?? m.liveOdour;
+          const odourVal = rawOdourVal !== undefined && rawOdourVal !== null && String(rawOdourVal).trim() !== '' ? String(rawOdourVal).trim() : null;
+
+          const rawSmokeVal = m.live_smoke ?? m.liveSmoke;
+          const parsedSmoke = rawSmokeVal !== undefined && rawSmokeVal !== null && String(rawSmokeVal).trim() !== ''
+            ? Number(String(rawSmokeVal).replace(/[^0-9.-]/g, ''))
+            : NaN;
+          const cleanSmoke = Number.isFinite(parsedSmoke) ? parsedSmoke : null;
 
           return {
             ...m,
             live_temp: cleanTemp,
-            liveTemp: `${cleanTemp}°C`,
+            liveTemp: cleanTemp !== null ? `${cleanTemp}°C` : '—',
             live_humidity: cleanHumidity,
-            liveHumidity: `${cleanHumidity}%`,
+            liveHumidity: cleanHumidity !== null ? `${cleanHumidity}%` : '—',
             live_water: waterVal,
-            liveWater: waterVal,
+            liveWater: waterVal ?? '—',
             live_odour: odourVal,
-            liveOdour: odourVal,
+            liveOdour: odourVal ?? '—',
             live_smoke: cleanSmoke,
-            liveSmoke: `${cleanSmoke} PPM`
+            liveSmoke: cleanSmoke !== null ? `${cleanSmoke} PPM` : '—'
           };
         });
 
@@ -790,9 +668,20 @@ const Analysis = () => {
     fetchDropdownData();
   }, [user]);
 
+  const lastFetchedParamsRef = useRef({
+    machine: 'All',
+    from: '',
+    to: '',
+    ro: 'All',
+    omc: 'All',
+    fy: 'Current FY (2026-27)',
+    filterType: 'Financial Year'
+  });
+
   const [isApplying, setIsApplying] = useState(false);
   const handleApplyFilter = async () => {
     setIsApplying(true);
+    // 1. Instantly apply Global Interval across all 6 charts in-memory (0ms)
     setChartTimeframes({
       temp: selectedTimeframe,
       humidity: selectedTimeframe,
@@ -801,21 +690,49 @@ const Analysis = () => {
       water: selectedTimeframe,
       usage: selectedTimeframe
     });
+
     const fDate = filterType === 'Date Range' ? fromDate : '';
     const tDate = filterType === 'Date Range' ? toDate : '';
-    await fetchAnalytics(selectedMachine, fDate, tDate, machines, selectedRo);
+
+    const currentParams = {
+      machine: selectedMachine,
+      from: fDate,
+      to: tDate,
+      ro: selectedRo,
+      omc: selectedClient,
+      fy: financialYear,
+      filterType: filterType
+    };
+
+    const hasServerFilterChanged =
+      lastFetchedParamsRef.current.machine !== currentParams.machine ||
+      lastFetchedParamsRef.current.from !== currentParams.from ||
+      lastFetchedParamsRef.current.to !== currentParams.to ||
+      lastFetchedParamsRef.current.ro !== currentParams.ro ||
+      lastFetchedParamsRef.current.omc !== currentParams.omc ||
+      lastFetchedParamsRef.current.fy !== currentParams.fy ||
+      lastFetchedParamsRef.current.filterType !== currentParams.filterType;
+
+    // Only make network requests to cloud DB if server-side filters (dates, machine, RO, FY) actually changed
+    if (hasServerFilterChanged) {
+      try {
+        await fetchAnalytics(selectedMachine, fDate, tDate, machines, selectedRo);
+        lastFetchedParamsRef.current = currentParams;
+      } catch (err) {
+        console.error('Failed to fetch filtered analytics:', err);
+      }
+    }
+
     setFilterApplied(true);
-    setTimeout(() => setIsApplying(false), 300);
+    setIsApplying(false);
   };
 
   const filteredMachinesForDropdown = useMemo(() => {
     return machines.filter(m => {
       if (isRoUser) {
-        const myRoId = String(user?.roId || currentRo?.id || '');
-        if (myRoId && myRoId !== 'All') {
-          return String(m.ro_id || m.roId) === myRoId;
-        }
-        return true;
+        const myRoId = String(user?.roId || user?.ro_id || currentRo?.id || '');
+        if (!myRoId || myRoId === 'All') return false;
+        return String(m.ro_id || m.roId) === myRoId;
       }
       if (selectedRo !== 'All') {
         return String(m.ro_id || m.roId) === String(selectedRo);
@@ -828,64 +745,126 @@ const Analysis = () => {
         const roIdsForOmc = ros
           .filter(ro => String(ro.omc_id || ro.omcId) === String(clientFilter))
           .map(ro => String(ro.id));
-        if (roIdsForOmc.length > 0) {
-          return roIdsForOmc.includes(String(m.ro_id || m.roId));
-        }
+        return roIdsForOmc.includes(String(m.ro_id || m.roId));
       }
       return true;
     });
-  }, [machines, selectedRo, isOmcAdmin, isRoUser, selectedClient, ros, user?.roId, currentRo?.id]);
+  }, [machines, selectedRo, isOmcAdmin, isRoUser, selectedClient, ros, user?.roId, user?.ro_id, currentRo?.id]);
 
-  const isMachineInactive = (m) => {
+  const isMachineInactive = useCallback((m) => {
     if (!m) return false;
     const statusStr = String(m.status || '').toLowerCase();
     const matchedRo = ros.find(r => String(r.id) === String(m.ro_id || m.roId) || (m.roName && r.name === m.roName));
-    const roInactive = matchedRo && String(matchedRo.status || '').toLowerCase() === 'inactive';
-    return statusStr === 'inactive' || statusStr === 'offline' || roInactive;
-  };
+    const roInactive = (matchedRo && String(matchedRo.status || '').toLowerCase() === 'inactive') || String(m.ro_status || '').toLowerCase() === 'inactive';
+    const parentOmcId = matchedRo?.omc_id ?? matchedRo?.omcId;
+    const matchedOmc = parentOmcId != null ? omcs.find(o => String(o.id) === String(parentOmcId) || String(o.db_id) === String(parentOmcId)) : null;
+    const omcInactive = (matchedOmc && String(matchedOmc.status || '').toLowerCase() === 'inactive') || String(m.omc_status || '').toLowerCase() === 'inactive';
+    return statusStr === 'inactive' || statusStr === 'offline' || roInactive || omcInactive;
+  }, [ros, omcs]);
 
   const baseLiveValues = useMemo(() => {
     let relevant = filteredMachinesForDropdown;
     if (selectedMachine && selectedMachine !== 'All') {
-      const match = machines.find(m => String(m.name) === String(selectedMachine) || String(m.id) === String(selectedMachine) || String(m.db_id) === String(selectedMachine));
-      if (match) relevant = [match];
+      const match = filteredMachinesForDropdown.find(m => String(m.name) === String(selectedMachine) || String(m.id) === String(selectedMachine) || String(m.db_id) === String(selectedMachine));
+      relevant = match ? [match] : [];
     }
     const activeRelevant = relevant.filter(m => !isMachineInactive(m));
     if (activeRelevant.length === 0) {
-      return { temp: 0, hum: 0, odour: 0, nh3: 0, h2s: 0, smoke: 0, water: 0, waterAlerts: 0, visits: 0 };
+      return { temp: null, hum: null, odour: null, nh3: null, h2s: null, smoke: null, water: null, waterAlerts: 0, visits: 0 };
     }
 
-    const activeNamesSet = new Set(activeRelevant.map(m => String(m.name || m.id || '').toLowerCase().replace(/o/g, '0')));
+    const activeNamesSet = new Set(activeRelevant.map(m => String(m.name || m.id || '').toLowerCase()));
     const matchingLiveReadings = (liveReadings || []).filter(r =>
-      activeNamesSet.has(String(r.machineId || '').toLowerCase().replace(/o/g, '0'))
+      activeNamesSet.has(String(r.machineId || '').toLowerCase())
     );
-    const count = activeRelevant.length;
     const latestLive = matchingLiveReadings.length > 0 ? matchingLiveReadings[0] : null;
-    const temp = latestLive ? (Number(latestLive.temp) || 0) : (Math.round(activeRelevant.reduce((sum, m) => sum + (Number(m.live_temp) || 0), 0) / count) || 0);
-    const hum = latestLive ? (Number(latestLive.humidity) || 0) : (Math.round(activeRelevant.reduce((sum, m) => sum + (Number(m.live_humidity) || 0), 0) / count) || 0);
-    const odour = latestLive ? (Number(latestLive.vocGas) || 0) : Math.round(activeRelevant.reduce((sum, m) => {
-      const num = Number(String(m.live_odour || '0').replace(/[^0-9.-]/g, ''));
-      return sum + (isNaN(num) || num <= 0 ? 0 : num);
-    }, 0) / count);
-    const nh3 = latestLive ? (Number(latestLive.nh3) || 0) : Math.round(activeRelevant.reduce((sum, m) => sum + (Number(m.live_nh3) || 0), 0) / count);
-    const h2s = latestLive ? (Number(latestLive.h2s) || 0) : Math.round(activeRelevant.reduce((sum, m) => sum + (Number(m.live_h2s) || 0), 0) / count);
-    const smoke = latestLive ? (Number(latestLive.smoke) || 0) : Math.round(activeRelevant.reduce((sum, m) => sum + (Number(String(m.live_smoke ?? m.liveSmoke ?? '0').replace(/[^0-9.-]/g, '')) || 0), 0) / count);
-    const getWaterLevel = (w) => {
-      if (w === undefined || w === null) return 80;
-      const cleanW = String(w).replace('%', '').trim().toLowerCase();
-      if (cleanW === 'low') return 15;
-      if (cleanW === 'normal' || cleanW === 'ok' || cleanW === 'full') return 85;
-      const num = parseFloat(cleanW);
-      return !isNaN(num) ? num : 80;
+    const avgOfMachines = (getter) => {
+      const vals = activeRelevant.map(getter).filter(v => v !== null && Number.isFinite(v));
+      if (vals.length === 0) return null;
+      return Math.round(vals.reduce((a, b) => a + b, 0) / vals.length);
     };
-    const waterLevel = latestLive 
-      ? getWaterLevel(latestLive.water ?? latestLive.liveWater) 
-      : (Math.round(activeRelevant.reduce((sum, m) => sum + getWaterLevel(m.live_water ?? m.liveWater), 0) / count) || 0);
-    const waterAlerts = latestLive ? (isWaterAlert(latestLive.water ?? latestLive.liveWater) ? 1 : 0) : activeRelevant.filter(m => isWaterAlert(m.live_water ?? m.liveWater)).length;
+
+    const temp = toNumOrNull(latestLive?.temp) ?? avgOfMachines(m => toNumOrNull(m.live_temp ?? m.liveTemp));
+    const hum = toNumOrNull(latestLive?.humidity) ?? avgOfMachines(m => toNumOrNull(m.live_humidity ?? m.liveHumidity));
+    const odour = toNumOrNull(latestLive?.vocGas) ?? avgOfMachines(m => toNumOrNull(m.live_odour ?? m.liveOdour));
+    const nh3 = toNumOrNull(latestLive?.nh3) ?? avgOfMachines(m => toNumOrNull(m.live_nh3 ?? m.liveNh3));
+    const h2s = toNumOrNull(latestLive?.h2s) ?? avgOfMachines(m => toNumOrNull(m.live_h2s ?? m.liveH2s));
+    const smoke = toNumOrNull(latestLive?.smoke) ?? avgOfMachines(m => toNumOrNull(m.live_smoke ?? m.liveSmoke));
+
+    const getWaterLevel = (w) => {
+      if (w === undefined || w === null || String(w).trim() === '') return null;
+      const cleanW = String(w).replace('%', '').trim().toLowerCase();
+      if (cleanW === 'low' || cleanW === 'empty' || cleanW === '0') return 15;
+      if (cleanW === 'normal' || cleanW === 'ok' || cleanW === 'full' || cleanW === 'high' || cleanW === '1') return 85;
+      const num = parseFloat(cleanW);
+      return Number.isFinite(num) ? num : null;
+    };
+    const latestWater = latestLive ? getWaterLevel(latestLive.water ?? latestLive.liveWater) : null;
+    const waterLevel = latestWater !== null ? latestWater : avgOfMachines(m => getWaterLevel(m.live_water ?? m.liveWater));
+    const waterAlerts = latestLive
+      ? (isWaterAlert(latestLive.water ?? latestLive.liveWater) ? 1 : 0)
+      : activeRelevant.filter(m => isWaterAlert(m.live_water ?? m.liveWater)).length;
     const visits = activeRelevant.reduce((sum, m) => sum + (Number(m.visits) || Number(m.usage) || 0), 0);
 
     return { temp, hum, odour, nh3, h2s, smoke, water: waterLevel, waterAlerts, visits };
-  }, [filteredMachinesForDropdown, selectedMachine, machines, ros, liveReadings]);
+  }, [filteredMachinesForDropdown, selectedMachine, machines, isMachineInactive, liveReadings]);
+
+  const targetMachinesList = useMemo(() => {
+    return (selectedMachine && selectedMachine !== 'All')
+      ? filteredMachinesForDropdown.filter(m => String(m.name) === String(selectedMachine) || String(m.id) === String(selectedMachine) || String(m.db_id) === String(selectedMachine))
+      : filteredMachinesForDropdown;
+  }, [selectedMachine, filteredMachinesForDropdown]);
+
+  const allTargetsInactive = useMemo(() => {
+    return targetMachinesList.length > 0 && targetMachinesList.every(isMachineInactive);
+  }, [targetMachinesList, isMachineInactive]);
+
+  const inactiveNamesSet = useMemo(() => {
+    return new Set(
+      machines.filter(isMachineInactive).map(m => String(m.name || m.id || '').toLowerCase())
+    );
+  }, [machines, isMachineInactive]);
+
+  const allowedDropdownSet = useMemo(() => {
+    return new Set(
+      filteredMachinesForDropdown.map(m => String(m.name || m.id || '').toLowerCase())
+    );
+  }, [filteredMachinesForDropdown]);
+
+  allowedSocketScopeRef.current = {
+    selectedMachine,
+    allowedNames: allowedDropdownSet,
+    hasLoadedMachines: machines.length > 0,
+    isOmcAdmin,
+    isRoUser,
+    omcId: assignedOmc?.id || userOmcId || null,
+    roId: user?.roId || user?.ro_id || currentRo?.id || null
+  };
+
+  const filterStreamByMachineAndStatus = useCallback((items) => {
+    let list = Array.isArray(items) ? items : [];
+    if (filteredMachinesForDropdown.length === 0) {
+      return [];
+    }
+    if (selectedMachine && selectedMachine !== 'All') {
+      const target = String(selectedMachine).toLowerCase();
+      if (!allowedDropdownSet.has(target)) return [];
+      list = list.filter(r => String(r.machineId || '').toLowerCase() === target);
+    } else {
+      list = list.filter(r => allowedDropdownSet.has(String(r.machineId || '').toLowerCase()));
+    }
+    const today = new Date();
+    const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+    return list.filter(r => {
+      const normId = String(r.machineId || '').toLowerCase();
+      if (!inactiveNamesSet.has(normId)) return true;
+      const d = new Date(r.timestamp);
+      return !isNaN(d.getTime()) && d < todayStart;
+    });
+  }, [selectedMachine, filteredMachinesForDropdown, allowedDropdownSet, inactiveNamesSet]);
+
+  const relevantReadings = useMemo(() => filterStreamByMachineAndStatus(liveReadings), [filterStreamByMachineAndStatus, liveReadings]);
+  const relevantFootfalls = useMemo(() => filterStreamByMachineAndStatus(liveFootfalls), [filterStreamByMachineAndStatus, liveFootfalls]);
 
   const getTimeframeSubtitle = (timeframe, metricLabel) => {
     if (timeframe === '1H') return `Last 1 Hour (${metricLabel})`;
@@ -924,51 +903,20 @@ const Analysis = () => {
     const past29Date = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29);
     const past29Ymd = fmtYmd(past29Date);
 
-    const targetMachinesList = (selectedMachine && selectedMachine !== 'All')
-      ? machines.filter(m => String(m.name) === String(selectedMachine) || String(m.id) === String(selectedMachine) || String(m.db_id) === String(selectedMachine))
-      : filteredMachinesForDropdown;
-    const allTargetsInactive = targetMachinesList.length > 0 && targetMachinesList.every(isMachineInactive);
-
-    const inactiveNamesSet = new Set(
-      machines.filter(isMachineInactive).map(m => String(m.name || m.id || '').toLowerCase().replace(/o/g, '0'))
-    );
-    const allowedDropdownSet = new Set(
-      filteredMachinesForDropdown.map(m => String(m.name || m.id || '').toLowerCase().replace(/o/g, '0'))
-    );
-
-    const filterStreamByMachineAndStatus = (items) => {
-      let list = Array.isArray(items) ? items : [];
-      if (selectedMachine && selectedMachine !== 'All') {
-        const target = String(selectedMachine).toLowerCase().replace(/o/g, '0');
-        list = list.filter(r => String(r.machineId || '').toLowerCase().replace(/o/g, '0') === target);
-      } else if (filteredMachinesForDropdown.length > 0) {
-        list = list.filter(r => allowedDropdownSet.has(String(r.machineId || '').toLowerCase().replace(/o/g, '0')));
-      }
-      // Hide today's readings for currently Inactive machines; preserve past (< today) historical readings
-      return list.filter(r => {
-        const normId = String(r.machineId || '').toLowerCase().replace(/o/g, '0');
-        if (!inactiveNamesSet.has(normId)) return true;
-        const d = new Date(r.timestamp);
-        return !isNaN(d.getTime()) && d < todayDate;
-      });
-    };
-
-    const relevantReadings = filterStreamByMachineAndStatus(liveReadings);
-
     const isTodayHistoryLabel = (lbl) => {
       const s = String(lbl || '').trim();
       return s === todayStrShort || s === todayStr || s.startsWith(todayYmd);
     };
     const scopedHistory = (Array.isArray(rawHistory) ? rawHistory : []).filter(row => {
       if (!row) return false;
-      if (allTargetsInactive && isTodayHistoryLabel(row.date)) return false;
+      const rowYmd = row.dateYmd ? String(row.dateYmd).slice(0, 10) : '';
+      if (rowYmd && rowYmd > todayYmd) return false;
+      if (allTargetsInactive && (rowYmd === todayYmd || isTodayHistoryLabel(row.date))) return false;
       return true;
     });
 
     // Dedicated Handler for Daily User Footfall
     if (metricType === 'usage') {
-      const relevantFootfalls = filterStreamByMachineAndStatus(liveFootfalls);
-
       // Map scopedHistory both by dateYmd (YYYY-MM-DD) and DD Mon display label
       const historyLookup = {};
       const historyByYmd = {};
@@ -1016,7 +964,17 @@ const Analysis = () => {
 
       // 2. Today View (Hour by hour for today)
       if (timeframe === 'Today') {
-        if (allTargetsInactive || (todayEvents.length === 0 && totalTodayVisits === 0)) {
+        let eventsToUse = todayEvents;
+        let visitsToUse = totalTodayVisits;
+        if (allTargetsInactive) return [];
+
+        if (eventsToUse.length === 0 && visitsToUse === 0 && scopedHistory.length > 0) {
+          const latestHistoryRow = scopedHistory[scopedHistory.length - 1];
+          if (latestHistoryRow) {
+            visitsToUse = Number(latestHistoryRow.value ?? latestHistoryRow.total_visits ?? latestHistoryRow.users) || 0;
+          }
+        }
+        if (eventsToUse.length === 0 && visitsToUse === 0) {
           return [];
         }
         const hourly = [];
@@ -1025,7 +983,7 @@ const Analysis = () => {
           const ampm = h >= 12 ? 'PM' : 'AM';
           const dh = h % 12 === 0 ? 12 : h % 12;
           const label = `${String(dh).padStart(2, '0')}:00 ${ampm}`;
-          const countInHour = todayEvents.filter(f => {
+          const countInHour = eventsToUse.filter(f => {
             const d = new Date(f.timestamp);
             return d.getHours() === h;
           }).length;
@@ -1033,10 +991,10 @@ const Analysis = () => {
         }
 
         const todaySum = hourly.reduce((sum, item) => sum + item.value, 0);
-        if (totalTodayVisits > 0 && todaySum === 0) {
+        if (visitsToUse > 0 && todaySum === 0) {
           const count = hourly.length || 1;
-          const perSlot = Math.floor(totalTodayVisits / count);
-          const rem = totalTodayVisits % count;
+          const perSlot = Math.floor(visitsToUse / count);
+          const rem = visitsToUse % count;
           hourly.forEach((item, idx) => {
             item.value = perSlot + (idx === count - 1 ? rem : 0);
             item.users = item.value;
@@ -1045,9 +1003,17 @@ const Analysis = () => {
         return hourly;
       }
 
-      // 3. Yesterday View (Hourly slots for yesterday - only when yesterday has recorded footfalls)
+      // 3. Yesterday View (Hourly slots for yesterday)
       if (timeframe === 'Yesterday') {
-        if (yestEvents.length === 0 && totalYestVisits === 0) {
+        let eventsToUse = yestEvents;
+        let visitsToUse = totalYestVisits;
+        if (eventsToUse.length === 0 && visitsToUse === 0 && scopedHistory.length > 0) {
+          const targetRow = scopedHistory.length >= 2 ? scopedHistory[scopedHistory.length - 2] : scopedHistory[scopedHistory.length - 1];
+          if (targetRow) {
+            visitsToUse = Number(targetRow.value ?? targetRow.total_visits ?? targetRow.users) || 0;
+          }
+        }
+        if (eventsToUse.length === 0 && visitsToUse === 0) {
           return [];
         }
         const hourly = [];
@@ -1055,7 +1021,7 @@ const Analysis = () => {
           const ampm = h >= 12 ? 'PM' : 'AM';
           const dh = h % 12 === 0 ? 12 : h % 12;
           const label = `${yesterdayStrShort} ${String(dh).padStart(2, '0')}:00 ${ampm}`;
-          const countInSlot = yestEvents.filter(f => {
+          const countInSlot = eventsToUse.filter(f => {
             const d = new Date(f.timestamp);
             return d.getHours() === h || d.getHours() === h + 1;
           }).length;
@@ -1063,10 +1029,10 @@ const Analysis = () => {
         }
 
         const currentSum = hourly.reduce((sum, item) => sum + item.value, 0);
-        if (totalYestVisits > 0 && currentSum === 0) {
+        if (visitsToUse > 0 && currentSum === 0) {
           const ratios = [0.07, 0.17, 0.24, 0.28, 0.14, 0.07, 0.03];
-          let distributed = ratios.map(r => Math.round(totalYestVisits * r));
-          const diff = totalYestVisits - distributed.reduce((a, b) => a + b, 0);
+          let distributed = ratios.map(r => Math.round(visitsToUse * r));
+          const diff = visitsToUse - distributed.reduce((a, b) => a + b, 0);
           distributed[3] += diff;
           hourly.forEach((item, idx) => {
             item.value = Math.max(0, distributed[idx] || 0);
@@ -1144,7 +1110,7 @@ const Analysis = () => {
         return resultSpans.map(({ date, time, value, users }) => ({ date, time, value, users }));
       }
 
-      // 5. 30D View (Last 30 Days - only when scopedHistory has data)
+      // 5. 30D View (Last 30 Days)
       if (timeframe === '30D' || timeframe === 'Monthly') {
         if (scopedHistory.length === 0) return [];
         const days30 = [];
@@ -1154,6 +1120,14 @@ const Analysis = () => {
           const dateKey = fmtShort(dt);
           const count = historyByYmd[ymd] ?? historyLookup[dateKey] ?? 0;
           days30.push({ date: dateKey, dateYmd: ymd, value: count, users: count });
+        }
+        if (days30.every(d => d.value === 0) && scopedHistory.length > 0) {
+          return scopedHistory.slice(-30).map(r => ({
+            date: r.date,
+            dateYmd: r.dateYmd,
+            value: Number(r.value ?? r.total_visits ?? r.users) || 0,
+            users: Number(r.value ?? r.total_visits ?? r.users) || 0
+          }));
         }
         return days30;
       }
@@ -1185,6 +1159,14 @@ const Analysis = () => {
         const count = historyByYmd[ymd] ?? historyLookup[dateKey] ?? 0;
         sevenDays.push({ date: dateKey, dateYmd: ymd, value: count, users: count });
       }
+      if (sevenDays.every(d => d.value === 0) && scopedHistory.length > 0) {
+        return scopedHistory.slice(-7).map(r => ({
+          date: r.date,
+          dateYmd: r.dateYmd,
+          value: Number(r.value ?? r.total_visits ?? r.users) || 0,
+          users: Number(r.value ?? r.total_visits ?? r.users) || 0
+        }));
+      }
       return sevenDays;
     }
 
@@ -1202,12 +1184,24 @@ const Analysis = () => {
       if (allTargetsInactive || !Array.isArray(relevantReadings) || relevantReadings.length === 0) {
         return [];
       }
-      const todayItems = relevantReadings
+      let todayItems = relevantReadings
         .filter(r => {
           const d = new Date(r.timestamp);
           return !isNaN(d.getTime()) && d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) === todayStr;
         })
         .reverse();
+      if (todayItems.length === 0) {
+        const latestTimestamp = relevantReadings[0]?.timestamp;
+        if (latestTimestamp) {
+          const latestDayStr = new Date(latestTimestamp).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+          todayItems = relevantReadings
+            .filter(r => {
+              const d = new Date(r.timestamp);
+              return !isNaN(d.getTime()) && d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) === latestDayStr;
+            })
+            .reverse();
+        }
+      }
       if (todayItems.length === 0) return [];
       const sampled = sampleData(todayItems, 250);
       return sampled.map(r => formatTelemetryPoint(r, metricType, 'time'));
@@ -1218,12 +1212,30 @@ const Analysis = () => {
       if (!Array.isArray(relevantReadings) || relevantReadings.length === 0) {
         return [];
       }
-      const yesterdayItems = relevantReadings
+      let yesterdayItems = relevantReadings
         .filter(r => {
           const d = new Date(r.timestamp);
           return !isNaN(d.getTime()) && d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) === yesterdayStr;
         })
         .reverse();
+      if (yesterdayItems.length === 0) {
+        const uniqueDates = [];
+        for (const r of relevantReadings) {
+          if (!r.timestamp) continue;
+          const dtStr = new Date(r.timestamp).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+          if (!uniqueDates.includes(dtStr)) uniqueDates.push(dtStr);
+          if (uniqueDates.length >= 2) break;
+        }
+        const targetDate = uniqueDates[1] || uniqueDates[0];
+        if (targetDate) {
+          yesterdayItems = relevantReadings
+            .filter(r => {
+              const d = new Date(r.timestamp);
+              return !isNaN(d.getTime()) && d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) === targetDate;
+            })
+            .reverse();
+        }
+      }
       if (yesterdayItems.length === 0) return [];
       const sampled = sampleData(yesterdayItems, 250);
       return sampled.map(r => formatTelemetryPoint(r, metricType, 'full'));
@@ -1239,37 +1251,47 @@ const Analysis = () => {
       return sampled.map(r => formatTelemetryPoint(r, metricType, 'full'));
     }
 
-    // 5. Weekly View (Last 7 Days from real DB history)
+    // 5. Weekly View (Last 7 Days from real DB history, capped to today)
     if (timeframe === 'Weekly') {
       if (scopedHistory.length === 0) return [];
-      const slice = scopedHistory.some(r => r.dateYmd)
-        ? scopedHistory.filter(r => !r.dateYmd || r.dateYmd >= past6Ymd)
+      let slice = scopedHistory.some(r => r.dateYmd)
+        ? scopedHistory.filter(r => {
+            if (!r.dateYmd) return false;
+            const ymd = String(r.dateYmd).slice(0, 10);
+            return ymd >= past6Ymd && ymd <= todayYmd;
+          })
         : scopedHistory.slice(-7);
+      if (slice.length === 0) {
+        slice = scopedHistory.slice(-7);
+      }
       if (slice.length === 0) return [];
       if (metricType === 'odour') {
         return slice.map((item) => {
-          const val = Number(item.odour ?? item.value) || 0;
-          const nh3Val = Number(item.nh3) || 0;
-          const h2sVal = Number(item.h2s) || 0;
-          return { ...item, value: val, odour: val, nh3: nh3Val, h2s: h2sVal };
+          const val = toNumOrNull(item.odour ?? item.value);
+          return { ...item, value: val, odour: val, nh3: toNumOrNull(item.nh3), h2s: toNumOrNull(item.h2s) };
         });
       }
       return slice;
     }
 
-    // 6. Monthly View (Last 30 Days from real DB history)
+    // 6. Monthly View (Last 30 Days from real DB history, capped to today)
     if (timeframe === 'Monthly') {
       if (scopedHistory.length === 0) return [];
-      const slice = scopedHistory.some(r => r.dateYmd)
-        ? scopedHistory.filter(r => !r.dateYmd || r.dateYmd >= past29Ymd)
+      let slice = scopedHistory.some(r => r.dateYmd)
+        ? scopedHistory.filter(r => {
+            if (!r.dateYmd) return false;
+            const ymd = String(r.dateYmd).slice(0, 10);
+            return ymd >= past29Ymd && ymd <= todayYmd;
+          })
         : scopedHistory.slice(-30);
+      if (slice.length === 0) {
+        slice = scopedHistory.slice(-30);
+      }
       if (slice.length === 0) return [];
       if (metricType === 'odour') {
         return slice.map((item) => {
-          const val = Number(item.odour ?? item.value) || 0;
-          const nh3Val = Number(item.nh3) || 0;
-          const h2sVal = Number(item.h2s) || 0;
-          return { ...item, value: val, odour: val, nh3: nh3Val, h2s: h2sVal };
+          const val = toNumOrNull(item.odour ?? item.value);
+          return { ...item, value: val, odour: val, nh3: toNumOrNull(item.nh3), h2s: toNumOrNull(item.h2s) };
         });
       }
       return slice;
@@ -1283,14 +1305,25 @@ const Analysis = () => {
       scopedHistory.forEach((item) => {
         const mMatch = String(item.date || '').match(/(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)/i);
         const mKey = mMatch ? (mMatch[1].charAt(0).toUpperCase() + mMatch[1].slice(1).toLowerCase()) : todayDate.toLocaleDateString('en-GB', { month: 'short' });
-        if (!buckets[mKey]) buckets[mKey] = { count: 0, val: 0, nh3: 0, h2s: 0 };
-        buckets[mKey].count += 1;
-        buckets[mKey].val += Number(item.odour ?? item.value) || 0;
-        buckets[mKey].nh3 += Number(item.nh3) || 0;
-        buckets[mKey].h2s += Number(item.h2s) || 0;
+        if (!buckets[mKey]) buckets[mKey] = { count: 0, val: 0, nh3Count: 0, nh3: 0, h2sCount: 0, h2s: 0 };
+        const vNum = toNumOrNull(item.odour ?? item.value);
+        if (vNum !== null) {
+          buckets[mKey].count += 1;
+          buckets[mKey].val += vNum;
+        }
+        const nh3Num = toNumOrNull(item.nh3);
+        if (nh3Num !== null) {
+          buckets[mKey].nh3Count += 1;
+          buckets[mKey].nh3 += nh3Num;
+        }
+        const h2sNum = toNumOrNull(item.h2s);
+        if (h2sNum !== null) {
+          buckets[mKey].h2sCount += 1;
+          buckets[mKey].h2s += h2sNum;
+        }
       });
       return fyMonths
-        .filter((m) => buckets[m])
+        .filter((m) => buckets[m] && buckets[m].count > 0)
         .map((m) => {
           const b = buckets[m];
           const val = Math.round((b.val / b.count) * 10) / 10;
@@ -1299,46 +1332,49 @@ const Analysis = () => {
               date: m,
               value: val,
               odour: val,
-              nh3: Math.round(b.nh3 / b.count),
-              h2s: Math.round(b.h2s / b.count)
+              nh3: b.nh3Count > 0 ? Math.round(b.nh3 / b.nh3Count) : null,
+              h2s: b.h2sCount > 0 ? Math.round(b.h2s / b.h2sCount) : null
             };
           }
           return { date: m, value: val };
         });
     }
 
-    if (metricType === 'odour') {
-      return scopedHistory.map((item) => {
-        const val = Number(item.odour ?? item.value) || 0;
-        const nh3Val = Number(item.nh3) || 0;
-        const h2sVal = Number(item.h2s) || 0;
-        return { ...item, value: val, odour: val, nh3: nh3Val, h2s: h2sVal };
-      });
-    }
-    return scopedHistory;
+      if (metricType === 'odour') {
+        return scopedHistory.map((item) => {
+          const val = toNumOrNull(item.odour ?? item.value);
+          return { ...item, value: val, odour: val, nh3: toNumOrNull(item.nh3), h2s: toNumOrNull(item.h2s) };
+        });
+      }
+      return scopedHistory;
   };
 
-  const activeSmokeMachine = selectedMachine !== 'All'
+  const activeThresholdMachine = selectedMachine !== 'All'
     ? machines.find(m => m.name === selectedMachine || String(m.id) === String(selectedMachine))
-    : null;
-  const smokeWarnLimit = Number(activeSmokeMachine?.smoke_limit_low ?? activeSmokeMachine?.smokeLimitLow ?? 100) || 100;
-  const smokeDangerLimit = Number(activeSmokeMachine?.smoke_limit_danger ?? activeSmokeMachine?.smokeLimitDanger ?? 300) || 300;
+    : (targetMachinesList.length === 1 ? targetMachinesList[0] : null);
+  const tempLowLimit = toNumOrNull(activeThresholdMachine?.temp_limit_low ?? activeThresholdMachine?.tempLimitLow) ?? 20;
+  const tempDangerLimit = toNumOrNull(activeThresholdMachine?.temp_limit_danger ?? activeThresholdMachine?.tempLimitDanger) ?? 41;
+  const humLowLimit = toNumOrNull(activeThresholdMachine?.humidity_limit_low ?? activeThresholdMachine?.humidityLimitLow) ?? 35;
+  const humDangerLimit = toNumOrNull(activeThresholdMachine?.humidity_limit_danger ?? activeThresholdMachine?.humidityLimitDanger) ?? 76;
+  const odourDangerLimit = toNumOrNull(activeThresholdMachine?.odour_limit_danger ?? activeThresholdMachine?.odourLimitDanger) ?? 71;
+  const smokeWarnLimit = toNumOrNull(activeThresholdMachine?.smoke_limit_low ?? activeThresholdMachine?.smokeLimitLow) ?? 100;
+  const smokeDangerLimit = toNumOrNull(activeThresholdMachine?.smoke_limit_danger ?? activeThresholdMachine?.smokeLimitDanger) ?? 300;
 
-  const displayedTempData = getTimeframeData('temp', chartTimeframes.temp, tempData, baseLiveValues.temp);
-  const displayedHumidityData = getTimeframeData('humidity', chartTimeframes.humidity, humidityData, baseLiveValues.hum);
-  const displayedOdourData = getTimeframeData('odour', chartTimeframes.odour, odourData, baseLiveValues.odour);
-  const displayedSmokeData = getTimeframeData('smoke', chartTimeframes.smoke, smokeData, baseLiveValues.smoke ?? 0);
-  const displayedWaterData = getTimeframeData('water', chartTimeframes.water, waterData, baseLiveValues.water);
-  const displayedUsageData = getTimeframeData('usage', chartTimeframes.usage, usageData, baseLiveValues.visits);
+  const displayedTempData = useMemo(() => getTimeframeData('temp', chartTimeframes.temp, tempData, baseLiveValues.temp), [chartTimeframes.temp, tempData, baseLiveValues.temp, relevantReadings, allTargetsInactive]);
+  const displayedHumidityData = useMemo(() => getTimeframeData('humidity', chartTimeframes.humidity, humidityData, baseLiveValues.hum), [chartTimeframes.humidity, humidityData, baseLiveValues.hum, relevantReadings, allTargetsInactive]);
+  const displayedOdourData = useMemo(() => getTimeframeData('odour', chartTimeframes.odour, odourData, baseLiveValues.odour), [chartTimeframes.odour, odourData, baseLiveValues.odour, relevantReadings, allTargetsInactive]);
+  const displayedSmokeData = useMemo(() => getTimeframeData('smoke', chartTimeframes.smoke, smokeData, baseLiveValues.smoke ?? 0), [chartTimeframes.smoke, smokeData, baseLiveValues.smoke, relevantReadings, allTargetsInactive]);
+  const displayedWaterData = useMemo(() => getTimeframeData('water', chartTimeframes.water, waterData, baseLiveValues.water), [chartTimeframes.water, waterData, baseLiveValues.water, relevantReadings, allTargetsInactive]);
+  const displayedUsageData = useMemo(() => getTimeframeData('usage', chartTimeframes.usage, usageData, baseLiveValues.visits), [chartTimeframes.usage, usageData, baseLiveValues.visits, relevantFootfalls, allTargetsInactive]);
 
   // Stats for Share Market Header Strips
-  const tempStats = calcStats(displayedTempData, 'value');
-  const humStats = calcStats(displayedHumidityData, 'value');
-  const odourStats = calcStats(displayedOdourData, 'value');
-  const smokeStats = calcStats(displayedSmokeData, 'value');
-  const waterStats = calcStats(displayedWaterData, 'value');
-  const usageStats = calcStats(displayedUsageData, 'value');
-  const displayedUsageTotal = (displayedUsageData || []).reduce((a, b) => a + (Number(b.value) || 0), 0);
+  const tempStats = useMemo(() => calcStats(displayedTempData, 'value'), [displayedTempData]);
+  const humStats = useMemo(() => calcStats(displayedHumidityData, 'value'), [displayedHumidityData]);
+  const odourStats = useMemo(() => calcStats(displayedOdourData, 'value'), [displayedOdourData]);
+  const smokeStats = useMemo(() => calcStats(displayedSmokeData, 'value'), [displayedSmokeData]);
+  const waterStats = useMemo(() => calcStats(displayedWaterData, 'value'), [displayedWaterData]);
+  const usageStats = useMemo(() => calcStats(displayedUsageData, 'value'), [displayedUsageData]);
+  const displayedUsageTotal = useMemo(() => (displayedUsageData || []).reduce((a, b) => a + (Number(b.value) || 0), 0), [displayedUsageData]);
 
   useEffect(() => {
     const handleKeyDown = (e) => {
@@ -1365,10 +1401,10 @@ const Analysis = () => {
           yDomain: ['dataMin - 2', 'dataMax + 2'],
           yUnit: '°C',
           stats: tempStats,
-          benchmark: 'Normal: 20-35°C',
+          benchmark: `Normal: ${tempLowLimit}-${tempDangerLimit}°C`,
           referenceLines: [
-            { y: 35, stroke: '#f59e0b', label: 'Alert Limit (35°C)' },
-            { y: 20, stroke: '#10b981', label: 'Min Baseline (20°C)' }
+            { y: tempDangerLimit, stroke: '#f59e0b', label: `Alert Limit (${tempDangerLimit}°C)` },
+            { y: tempLowLimit, stroke: '#10b981', label: `Min Baseline (${tempLowLimit}°C)` }
           ]
         };
       case 'humidity':
@@ -1382,10 +1418,10 @@ const Analysis = () => {
           yDomain: [0, 100],
           yUnit: '%',
           stats: humStats,
-          benchmark: 'Comfort: 40-65%',
+          benchmark: `Range: ${humLowLimit}-${humDangerLimit}%`,
           referenceLines: [
-            { y: 65, stroke: '#0284c7', label: 'Upper Comfort (65%)' },
-            { y: 40, stroke: '#0284c7', label: 'Lower Comfort (40%)' }
+            { y: humDangerLimit, stroke: '#0284c7', label: `Upper Limit (${humDangerLimit}%)` },
+            { y: humLowLimit, stroke: '#0284c7', label: `Lower Limit (${humLowLimit}%)` }
           ]
         };
       case 'odour':
@@ -1400,9 +1436,9 @@ const Analysis = () => {
           yUnit: ' PPM',
           isMultiLine: true,
           stats: odourStats,
-          benchmark: 'Threshold: 70 PPM',
+          benchmark: `Threshold: ${odourDangerLimit} PPM`,
           referenceLines: [
-            { y: 70, stroke: '#ef4444', label: 'Alert Threshold (70 PPM)' }
+            { y: odourDangerLimit, stroke: '#ef4444', label: `Alert Threshold (${odourDangerLimit} PPM)` }
           ]
         };
       case 'smoke':
@@ -1435,8 +1471,8 @@ const Analysis = () => {
           yTicks: [15, 85],
           yTickFormatter: (v) => v >= 50 ? 'High' : 'Low',
           yUnit: '',
-          valueFormatter: (v) => isWaterAlert(v) ? 'Low' : 'High',
-          currentDisplay: isWaterAlert(waterStats.current) ? 'Low' : 'High',
+          valueFormatter: (v) => (v == null ? '—' : (isWaterAlert(v) ? 'Low' : 'High')),
+          currentDisplay: waterStats.current == null ? '—' : (isWaterAlert(waterStats.current) ? 'Low' : 'High'),
           allowDecimals: false,
           stats: waterStats,
           benchmark: 'State: High / Low',
@@ -1502,7 +1538,7 @@ const Analysis = () => {
 
       const activeOmcName = (() => {
         if ((isOmcAdmin || isRoUser) && assignedOmc) {
-          return assignedOmc.name?.toUpperCase() || 'IOCL';
+          return assignedOmc.name?.toUpperCase() || 'OMC';
         }
         if (selectedClient && selectedClient !== 'All') {
           const match = omcs.find(o => String(o.id) === String(selectedClient) || String(o.db_id) === String(selectedClient));
@@ -1528,7 +1564,7 @@ const Analysis = () => {
           roName: selectedRo !== 'All' ? (omcRos.find(r => String(r.id) === String(selectedRo))?.name || 'Selected RO') : 'All ROs',
           machineName: activeMachineName,
           dateRange: filterType === 'Financial Year' ? financialYear : `${fromDate || 'Start'} to ${toDate || 'End'}`,
-          generatedBy: user?.name ? `${user.name} (${user.role})` : (isOmcAdmin ? 'OMC Admin' : 'SuperAdmin (9284188705)'),
+          generatedBy: getGeneratedByLabel(user),
           chartImages
         }
       );
@@ -1625,7 +1661,7 @@ const Analysis = () => {
       <PrintHeader
         title="GRAPHICAL ANALYTICS & TELEMETRY REPORT"
         clientName={(() => {
-          if ((isOmcAdmin || isRoUser) && assignedOmc) return assignedOmc.name?.toUpperCase() || 'IOCL';
+          if ((isOmcAdmin || isRoUser) && assignedOmc) return assignedOmc.name?.toUpperCase() || 'OMC';
           if (selectedClient && selectedClient !== 'All') {
             const match = omcs.find(o => String(o.id) === String(selectedClient) || String(o.db_id) === String(selectedClient));
             if (match?.name) return match.name;
@@ -1689,7 +1725,7 @@ const Analysis = () => {
               <input
                 type="text"
                 readOnly
-                value={assignedOmc?.name ? assignedOmc.name.toUpperCase() : 'IOCL'}
+                value={assignedOmc?.name ? assignedOmc.name.toUpperCase() : 'OMC'}
                 style={{
                   width: '100%',
                   padding: '0.65rem 0.85rem',
@@ -1840,16 +1876,7 @@ const Analysis = () => {
             <select
               value={selectedTimeframe}
               onChange={(e) => {
-                const val = e.target.value;
-                setSelectedTimeframe(val);
-                setChartTimeframes({
-                  temp: val,
-                  humidity: val,
-                  odour: val,
-                  smoke: val,
-                  water: val,
-                  usage: val
-                });
+                setSelectedTimeframe(e.target.value);
               }}
               style={{ width: '100%', padding: '0.65rem 0.85rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--surface-bg)', color: 'var(--text-primary)', fontWeight: '600', fontSize: '0.88rem' }}
             >
@@ -1891,7 +1918,7 @@ const Analysis = () => {
           <div>
             <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', fontWeight: '600', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Active Device</div>
             <div style={{ fontSize: '1.15rem', fontWeight: '800', color: 'var(--text-primary)' }}>
-              {selectedMachine !== 'All' ? selectedMachine : (machines[0]?.name || 'SBE20001')}
+              {selectedMachine !== 'All' ? selectedMachine : (machines[0]?.name || 'No Machine')}
             </div>
             <div style={{ fontSize: '0.7rem', color: '#10b981', fontWeight: '700', display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
               <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#10b981' }}></span> Live 30s Stream
@@ -1907,10 +1934,10 @@ const Analysis = () => {
           <div>
             <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', fontWeight: '600', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Live Temp</div>
             <div style={{ fontSize: '1.15rem', fontWeight: '800', color: '#10b981' }}>
-              {baseLiveValues.temp}°C
+              {baseLiveValues.temp == null ? '—' : `${baseLiveValues.temp}°C`}
             </div>
-            <div style={{ fontSize: '0.7rem', color: '#059669', fontWeight: '700' }}>
-              🟢 Normal (20 - 35°C)
+            <div style={{ fontSize: '0.7rem', color: baseLiveValues.temp != null && (baseLiveValues.temp >= tempDangerLimit || baseLiveValues.temp <= tempLowLimit) ? '#ef4444' : '#059669', fontWeight: '700' }}>
+              {baseLiveValues.temp == null ? 'No reading' : (baseLiveValues.temp >= tempDangerLimit ? `⚠️ High (>=${tempDangerLimit}°C)` : (baseLiveValues.temp <= tempLowLimit ? `⚠️ Low (<=${tempLowLimit}°C)` : `🟢 Normal (${tempLowLimit}-${tempDangerLimit}°C)`))}
             </div>
           </div>
         </div>
@@ -1923,10 +1950,10 @@ const Analysis = () => {
           <div>
             <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', fontWeight: '600', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Live Humidity</div>
             <div style={{ fontSize: '1.15rem', fontWeight: '800', color: '#0284c7' }}>
-              {baseLiveValues.hum}%
+              {baseLiveValues.hum == null ? '—' : `${baseLiveValues.hum}%`}
             </div>
             <div style={{ fontSize: '0.7rem', color: '#0284c7', fontWeight: '700' }}>
-              🟢 Comfort Zone (40 - 65%)
+              {baseLiveValues.hum == null ? 'No reading' : `Range (${humLowLimit}-${humDangerLimit}%)`}
             </div>
           </div>
         </div>
@@ -1939,10 +1966,10 @@ const Analysis = () => {
           <div>
             <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', fontWeight: '600', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Air Quality (VOC)</div>
             <div style={{ fontSize: '1.15rem', fontWeight: '800', color: '#8b5cf6' }}>
-              {baseLiveValues.odour} <span style={{ fontSize: '0.75rem', fontWeight: '600' }}>PPM</span>
+              {baseLiveValues.odour == null ? '—' : <>{baseLiveValues.odour} <span style={{ fontSize: '0.75rem', fontWeight: '600' }}>PPM</span></>}
             </div>
             <div style={{ fontSize: '0.7rem', color: '#64748b', fontWeight: '600' }}>
-              NH3: <b>{baseLiveValues.nh3}</b> • H2S: <b>{baseLiveValues.h2s}</b>
+              NH3: <b>{baseLiveValues.nh3 ?? '—'}</b> • H2S: <b>{baseLiveValues.h2s ?? '—'}</b>
             </div>
           </div>
         </div>
@@ -1954,27 +1981,27 @@ const Analysis = () => {
           </div>
           <div>
             <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', fontWeight: '600', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Water Level</div>
-            <div style={{ fontSize: '1.15rem', fontWeight: '800', color: isWaterAlert(baseLiveValues.water) ? '#ef4444' : '#3b82f6' }}>
-              {isWaterAlert(baseLiveValues.water) ? 'Low' : 'High'}
+            <div style={{ fontSize: '1.15rem', fontWeight: '800', color: baseLiveValues.water == null ? 'var(--text-secondary)' : (isWaterAlert(baseLiveValues.water) ? '#ef4444' : '#3b82f6') }}>
+              {baseLiveValues.water == null ? '—' : (isWaterAlert(baseLiveValues.water) ? 'Low' : 'High')}
             </div>
-            <div style={{ fontSize: '0.7rem', color: isWaterAlert(baseLiveValues.water) ? '#ef4444' : '#10b981', fontWeight: '700' }}>
-              {isWaterAlert(baseLiveValues.water) ? '⚠️ Refill Warning' : '🟢 Reservoir High & Safe'}
+            <div style={{ fontSize: '0.7rem', color: baseLiveValues.water == null ? 'var(--text-secondary)' : (isWaterAlert(baseLiveValues.water) ? '#ef4444' : '#10b981'), fontWeight: '700' }}>
+              {baseLiveValues.water == null ? 'No reading' : (isWaterAlert(baseLiveValues.water) ? '⚠️ Refill Warning' : '🟢 Reservoir High & Safe')}
             </div>
           </div>
         </div>
 
         {/* Live Smoke */}
         <div style={{ background: 'var(--surface-bg)', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '0.85rem 1rem', display: 'flex', alignItems: 'center', gap: '0.85rem', boxShadow: '0 2px 4px rgba(0,0,0,0.02)' }}>
-          <div style={{ padding: '0.6rem', borderRadius: '8px', background: (Number(baseLiveValues.smoke ?? 0) >= smokeDangerLimit) ? 'rgba(239, 68, 68, 0.14)' : 'rgba(249, 115, 22, 0.12)', color: (Number(baseLiveValues.smoke ?? 0) >= smokeDangerLimit) ? '#ef4444' : '#ea580c' }}>
+          <div style={{ padding: '0.6rem', borderRadius: '8px', background: (baseLiveValues.smoke != null && baseLiveValues.smoke >= smokeDangerLimit) ? 'rgba(239, 68, 68, 0.14)' : 'rgba(249, 115, 22, 0.12)', color: (baseLiveValues.smoke != null && baseLiveValues.smoke >= smokeDangerLimit) ? '#ef4444' : '#ea580c' }}>
             <Flame size={20} />
           </div>
           <div>
             <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', fontWeight: '600', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Live Smoke</div>
-            <div style={{ fontSize: '1.15rem', fontWeight: '800', color: (Number(baseLiveValues.smoke ?? 0) >= smokeDangerLimit) ? '#ef4444' : (Number(baseLiveValues.smoke ?? 0) >= smokeWarnLimit ? '#f59e0b' : '#10b981') }}>
-              {Number(baseLiveValues.smoke ?? 0)} <span style={{ fontSize: '0.75rem', fontWeight: '600' }}>PPM</span>
+            <div style={{ fontSize: '1.15rem', fontWeight: '800', color: baseLiveValues.smoke == null ? 'var(--text-secondary)' : (baseLiveValues.smoke >= smokeDangerLimit ? '#ef4444' : (baseLiveValues.smoke >= smokeWarnLimit ? '#f59e0b' : '#10b981')) }}>
+              {baseLiveValues.smoke == null ? '—' : <>{baseLiveValues.smoke} <span style={{ fontSize: '0.75rem', fontWeight: '600' }}>PPM</span></>}
             </div>
-            <div style={{ fontSize: '0.7rem', color: (Number(baseLiveValues.smoke ?? 0) >= smokeDangerLimit) ? '#ef4444' : (Number(baseLiveValues.smoke ?? 0) >= smokeWarnLimit ? '#d97706' : '#059669'), fontWeight: '700' }}>
-              {(Number(baseLiveValues.smoke ?? 0) >= smokeDangerLimit) ? `🚨 Smoke Detected (>=${smokeDangerLimit})` : (Number(baseLiveValues.smoke ?? 0) >= smokeWarnLimit ? `⚠️ Elevated (>=${smokeWarnLimit})` : `🟢 Clear Air (<${smokeWarnLimit} PPM)`)}
+            <div style={{ fontSize: '0.7rem', color: baseLiveValues.smoke == null ? 'var(--text-secondary)' : (baseLiveValues.smoke >= smokeDangerLimit ? '#ef4444' : (baseLiveValues.smoke >= smokeWarnLimit ? '#d97706' : '#059669')), fontWeight: '700' }}>
+              {baseLiveValues.smoke == null ? 'No reading' : (baseLiveValues.smoke >= smokeDangerLimit ? `🚨 Smoke Detected (>=${smokeDangerLimit})` : (baseLiveValues.smoke >= smokeWarnLimit ? `⚠️ Elevated (>=${smokeWarnLimit})` : `🟢 Clear Air (<${smokeWarnLimit} PPM)`))}
             </div>
           </div>
         </div>
@@ -2013,31 +2040,31 @@ const Analysis = () => {
                     Temperature
                   </h3>
                   <span style={{ fontSize: '1.45rem', fontWeight: '800', color: '#10b981', letterSpacing: '-0.4px' }}>
-                    {tempStats.current}°C
+                    {tempStats.current == null ? '—' : `${tempStats.current}°C`}
                   </span>
                   <span style={{ 
                     fontSize: '0.72rem', 
                     fontWeight: '700', 
                     padding: '0.15rem 0.55rem', 
                     borderRadius: '12px', 
-                    background: tempStats.current <= 35 ? 'rgba(16, 185, 129, 0.12)' : 'rgba(239, 68, 68, 0.12)',
-                    color: tempStats.current <= 35 ? '#059669' : '#dc2626'
+                    background: tempStats.current == null ? 'rgba(148, 163, 184, 0.14)' : (tempStats.current < tempDangerLimit && tempStats.current > tempLowLimit ? 'rgba(16, 185, 129, 0.12)' : 'rgba(239, 68, 68, 0.12)'),
+                    color: tempStats.current == null ? 'var(--text-secondary)' : (tempStats.current < tempDangerLimit && tempStats.current > tempLowLimit ? '#059669' : '#dc2626')
                   }}>
-                    {tempStats.current <= 35 ? '🟢 Normal (20-35°C)' : '⚠️ High (>35°C)'}
+                    {tempStats.current == null ? 'No Data' : (tempStats.current >= tempDangerLimit ? `⚠️ High (>=${tempDangerLimit}°C)` : (tempStats.current <= tempLowLimit ? `⚠️ Low (<=${tempLowLimit}°C)` : `🟢 Normal (${tempLowLimit}-${tempDangerLimit}°C)`))}
                   </span>
                 </div>
 
                 {/* Stock Ticker Strip */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '0.25rem', flexWrap: 'wrap' }}>
-                  <span>Min: <strong style={{ color: 'var(--text-primary)' }}>{tempStats.min}°C</strong></span>
+                  <span>Min: <strong style={{ color: 'var(--text-primary)' }}>{tempStats.min == null ? '—' : `${tempStats.min}°C`}</strong></span>
                   <span>•</span>
-                  <span>Max: <strong style={{ color: 'var(--text-primary)' }}>{tempStats.max}°C</strong></span>
+                  <span>Max: <strong style={{ color: 'var(--text-primary)' }}>{tempStats.max == null ? '—' : `${tempStats.max}°C`}</strong></span>
                   <span>•</span>
-                  <span>Avg: <strong style={{ color: 'var(--text-primary)' }}>{tempStats.avg}°C</strong></span>
+                  <span>Avg: <strong style={{ color: 'var(--text-primary)' }}>{tempStats.avg == null ? '—' : `${tempStats.avg}°C`}</strong></span>
                   <span>•</span>
-                  <span style={{ color: tempStats.change >= 0 ? '#10b981' : '#ef4444', fontWeight: '700', display: 'flex', alignItems: 'center', gap: '0.15rem' }}>
-                    {tempStats.change >= 0 ? <TrendingUp size={12} /> : <TrendingDown size={12} />}
-                    {tempStats.change >= 0 ? `+${tempStats.change}` : tempStats.change}°C ({tempStats.changePct}%)
+                  <span style={{ color: (tempStats.change ?? 0) >= 0 ? '#10b981' : '#ef4444', fontWeight: '700', display: 'flex', alignItems: 'center', gap: '0.15rem' }}>
+                    {(tempStats.change ?? 0) >= 0 ? <TrendingUp size={12} /> : <TrendingDown size={12} />}
+                    {tempStats.change == null ? '—' : `${tempStats.change >= 0 ? `+${tempStats.change}` : tempStats.change}°C (${tempStats.changePct}%)`}
                   </span>
                 </div>
               </div>
@@ -2068,11 +2095,11 @@ const Analysis = () => {
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border-color)" opacity={0.5} />
                 <XAxis dataKey="date" axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: 'var(--text-secondary)' }} />
                 <YAxis domain={['dataMin - 2', 'dataMax + 2']} unit="°C" axisLine={false} tickLine={false} tick={{ fontSize: 10.5, fill: 'var(--text-secondary)' }} />
-                <RechartsTooltip content={<StockTooltip unit="°C" metricName="Temperature" benchmark="Normal 20-35°C" />} />
+                <RechartsTooltip content={<StockTooltip unit="°C" metricName="Temperature" benchmark={`Normal ${tempLowLimit}-${tempDangerLimit}°C`} />} />
                 
                 {/* Benchmark Lines */}
-                <ReferenceLine y={35} stroke="#f59e0b" strokeDasharray="4 4" strokeWidth={1} label={{ value: '⚠️ Alert 35°C', position: 'insideTopRight', fill: '#f59e0b', fontSize: 10, fontWeight: 700 }} />
-                <ReferenceLine y={20} stroke="#10b981" strokeDasharray="4 4" strokeWidth={1} strokeOpacity={0.6} label={{ value: '🟢 Min 20°C', position: 'insideBottomRight', fill: '#10b981', fontSize: 10, fontWeight: 600 }} />
+                <ReferenceLine y={tempDangerLimit} stroke="#f59e0b" strokeDasharray="4 4" strokeWidth={1} label={{ value: `⚠️ Alert ${tempDangerLimit}°C`, position: 'insideTopRight', fill: '#f59e0b', fontSize: 10, fontWeight: 700 }} />
+                <ReferenceLine y={tempLowLimit} stroke="#10b981" strokeDasharray="4 4" strokeWidth={1} strokeOpacity={0.6} label={{ value: `🟢 Min ${tempLowLimit}°C`, position: 'insideBottomRight', fill: '#10b981', fontSize: 10, fontWeight: 600 }} />
 
                 <Area
                   type="monotone"
@@ -2132,31 +2159,31 @@ const Analysis = () => {
                     Relative Humidity
                   </h3>
                   <span style={{ fontSize: '1.45rem', fontWeight: '800', color: '#0284c7', letterSpacing: '-0.4px' }}>
-                    {humStats.current}%
+                    {humStats.current == null ? '—' : `${humStats.current}%`}
                   </span>
                   <span style={{ 
                     fontSize: '0.72rem', 
                     fontWeight: '700', 
                     padding: '0.15rem 0.55rem', 
                     borderRadius: '12px', 
-                    background: (humStats.current >= 40 && humStats.current <= 65) ? 'rgba(16, 185, 129, 0.12)' : 'rgba(2, 132, 199, 0.12)',
-                    color: (humStats.current >= 40 && humStats.current <= 65) ? '#059669' : '#0284c7'
+                    background: humStats.current == null ? 'rgba(148, 163, 184, 0.14)' : ((humStats.current > humLowLimit && humStats.current < humDangerLimit) ? 'rgba(16, 185, 129, 0.12)' : 'rgba(2, 132, 199, 0.12)'),
+                    color: humStats.current == null ? 'var(--text-secondary)' : ((humStats.current > humLowLimit && humStats.current < humDangerLimit) ? '#059669' : '#0284c7')
                   }}>
-                    {humStats.current >= 40 && humStats.current <= 65 ? '🟢 Optimal (40-65%)' : 'Comfort Band'}
+                    {humStats.current == null ? 'No Data' : (humStats.current > humLowLimit && humStats.current < humDangerLimit ? `🟢 Optimal (${humLowLimit}-${humDangerLimit}%)` : `Threshold (${humLowLimit}-${humDangerLimit}%)`)}
                   </span>
                 </div>
 
                 {/* Stock Ticker Strip */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '0.25rem', flexWrap: 'wrap' }}>
-                  <span>Min: <strong style={{ color: 'var(--text-primary)' }}>{humStats.min}%</strong></span>
+                  <span>Min: <strong style={{ color: 'var(--text-primary)' }}>{humStats.min == null ? '—' : `${humStats.min}%`}</strong></span>
                   <span>•</span>
-                  <span>Max: <strong style={{ color: 'var(--text-primary)' }}>{humStats.max}%</strong></span>
+                  <span>Max: <strong style={{ color: 'var(--text-primary)' }}>{humStats.max == null ? '—' : `${humStats.max}%`}</strong></span>
                   <span>•</span>
-                  <span>Avg: <strong style={{ color: 'var(--text-primary)' }}>{humStats.avg}%</strong></span>
+                  <span>Avg: <strong style={{ color: 'var(--text-primary)' }}>{humStats.avg == null ? '—' : `${humStats.avg}%`}</strong></span>
                   <span>•</span>
-                  <span style={{ color: humStats.change >= 0 ? '#0284c7' : '#ef4444', fontWeight: '700', display: 'flex', alignItems: 'center', gap: '0.15rem' }}>
-                    {humStats.change >= 0 ? <TrendingUp size={12} /> : <TrendingDown size={12} />}
-                    {humStats.change >= 0 ? `+${humStats.change}` : humStats.change}% ({humStats.changePct}%)
+                  <span style={{ color: (humStats.change ?? 0) >= 0 ? '#0284c7' : '#ef4444', fontWeight: '700', display: 'flex', alignItems: 'center', gap: '0.15rem' }}>
+                    {(humStats.change ?? 0) >= 0 ? <TrendingUp size={12} /> : <TrendingDown size={12} />}
+                    {humStats.change == null ? '—' : `${humStats.change >= 0 ? `+${humStats.change}` : humStats.change}% (${humStats.changePct}%)`}
                   </span>
                 </div>
               </div>
@@ -2251,7 +2278,7 @@ const Analysis = () => {
                     Odour & Gas Levels
                   </h3>
                   <span style={{ fontSize: '1.45rem', fontWeight: '800', color: '#10b981', letterSpacing: '-0.4px' }}>
-                    {odourStats.current} <span style={{ fontSize: '0.8rem', fontWeight: '600' }}>PPM</span>
+                    {odourStats.current == null ? '—' : <>{odourStats.current} <span style={{ fontSize: '0.8rem', fontWeight: '600' }}>PPM</span></>}
                   </span>
                   <span style={{ 
                     fontSize: '0.72rem', 
@@ -2268,13 +2295,13 @@ const Analysis = () => {
                 {/* 3 Gas Badges */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontSize: '0.75rem', marginTop: '0.35rem', flexWrap: 'wrap' }}>
                   <span style={{ padding: '0.1rem 0.45rem', borderRadius: '6px', background: 'rgba(16, 185, 129, 0.1)', color: '#059669', fontWeight: '700' }}>
-                    VOC: {baseLiveValues.odour} PPM
+                    VOC: {baseLiveValues.odour == null ? '—' : `${baseLiveValues.odour} PPM`}
                   </span>
                   <span style={{ padding: '0.1rem 0.45rem', borderRadius: '6px', background: 'rgba(2, 132, 199, 0.1)', color: '#0284c7', fontWeight: '700' }}>
-                    NH3: {baseLiveValues.nh3} PPM
+                    NH3: {baseLiveValues.nh3 == null ? '—' : `${baseLiveValues.nh3} PPM`}
                   </span>
                   <span style={{ padding: '0.1rem 0.45rem', borderRadius: '6px', background: 'rgba(139, 92, 246, 0.1)', color: '#8b5cf6', fontWeight: '700' }}>
-                    H2S: {baseLiveValues.h2s} PPM
+                    H2S: {baseLiveValues.h2s == null ? '—' : `${baseLiveValues.h2s} PPM`}
                   </span>
                 </div>
               </div>
@@ -2305,10 +2332,10 @@ const Analysis = () => {
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border-color)" opacity={0.5} />
                 <XAxis dataKey="date" axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: 'var(--text-secondary)' }} />
                 <YAxis domain={[0, 'auto']} unit=" PPM" axisLine={false} tickLine={false} tick={{ fontSize: 10.5, fill: 'var(--text-secondary)' }} />
-                <RechartsTooltip content={<StockTooltip unit="PPM" multi={true} benchmark="Threshold 70 PPM" />} />
+                <RechartsTooltip content={<StockTooltip unit="PPM" multi={true} benchmark={`Threshold ${odourDangerLimit} PPM`} />} />
                 
                 {/* Alert Reference Line */}
-                <ReferenceLine y={70} stroke="#ef4444" strokeDasharray="4 4" strokeWidth={1} label={{ value: '🚨 Alert (70 PPM)', position: 'insideTopRight', fill: '#ef4444', fontSize: 10, fontWeight: 700 }} />
+                <ReferenceLine y={odourDangerLimit} stroke="#ef4444" strokeDasharray="4 4" strokeWidth={1} label={{ value: `🚨 Alert (${odourDangerLimit} PPM)`, position: 'insideTopRight', fill: '#ef4444', fontSize: 10, fontWeight: 700 }} />
 
                 <Area type="monotone" name="VOC Odour" dataKey="odour" stroke="#10b981" strokeWidth={2.5} fillOpacity={1} fill="url(#odourGrad)" dot={{ r: 2.5, fill: '#10b981', stroke: '#fff', strokeWidth: 1.5 }} />
                 <Area type="monotone" name="NH3" dataKey="nh3" stroke="#0284c7" strokeWidth={2} fillOpacity={0} fill="none" dot={{ r: 2, fill: '#0284c7', stroke: '#fff', strokeWidth: 1 }} />
@@ -2352,7 +2379,7 @@ const Analysis = () => {
           {/* Header Strip */}
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.85rem', flexWrap: 'wrap', gap: '0.5rem' }}>
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.75rem' }}>
-              <div style={{ padding: '0.5rem', borderRadius: '10px', background: smokeStats.current >= smokeDangerLimit ? 'rgba(239, 68, 68, 0.14)' : 'rgba(249, 115, 22, 0.12)', color: smokeStats.current >= smokeDangerLimit ? '#ef4444' : '#ea580c', marginTop: '2px' }}>
+              <div style={{ padding: '0.5rem', borderRadius: '10px', background: (smokeStats.current != null && smokeStats.current >= smokeDangerLimit) ? 'rgba(239, 68, 68, 0.14)' : 'rgba(249, 115, 22, 0.12)', color: (smokeStats.current != null && smokeStats.current >= smokeDangerLimit) ? '#ef4444' : '#ea580c', marginTop: '2px' }}>
                 <Flame size={20} />
               </div>
               <div>
@@ -2360,32 +2387,32 @@ const Analysis = () => {
                   <h3 style={{ fontSize: '1.05rem', color: 'var(--text-primary)', fontWeight: '800', margin: 0 }}>
                     Smoke Sensor
                   </h3>
-                  <span style={{ fontSize: '1.45rem', fontWeight: '800', color: smokeStats.current >= smokeDangerLimit ? '#ef4444' : (smokeStats.current >= smokeWarnLimit ? '#f59e0b' : '#10b981'), letterSpacing: '-0.4px' }}>
-                    {smokeStats.current} <span style={{ fontSize: '0.8rem', fontWeight: '600' }}>PPM</span>
+                  <span style={{ fontSize: '1.45rem', fontWeight: '800', color: smokeStats.current == null ? 'var(--text-secondary)' : (smokeStats.current >= smokeDangerLimit ? '#ef4444' : (smokeStats.current >= smokeWarnLimit ? '#f59e0b' : '#10b981')), letterSpacing: '-0.4px' }}>
+                    {smokeStats.current == null ? '—' : <>{smokeStats.current} <span style={{ fontSize: '0.8rem', fontWeight: '600' }}>PPM</span></>}
                   </span>
                   <span style={{ 
                     fontSize: '0.72rem', 
                     fontWeight: '700', 
                     padding: '0.15rem 0.55rem', 
                     borderRadius: '12px', 
-                    background: smokeStats.current >= smokeDangerLimit ? 'rgba(239, 68, 68, 0.12)' : (smokeStats.current >= smokeWarnLimit ? 'rgba(245, 158, 11, 0.12)' : 'rgba(16, 185, 129, 0.12)'),
-                    color: smokeStats.current >= smokeDangerLimit ? '#dc2626' : (smokeStats.current >= smokeWarnLimit ? '#d97706' : '#059669')
+                    background: smokeStats.current == null ? 'rgba(148, 163, 184, 0.14)' : (smokeStats.current >= smokeDangerLimit ? 'rgba(239, 68, 68, 0.12)' : (smokeStats.current >= smokeWarnLimit ? 'rgba(245, 158, 11, 0.12)' : 'rgba(16, 185, 129, 0.12)')),
+                    color: smokeStats.current == null ? 'var(--text-secondary)' : (smokeStats.current >= smokeDangerLimit ? '#dc2626' : (smokeStats.current >= smokeWarnLimit ? '#d97706' : '#059669'))
                   }}>
-                    {smokeStats.current >= smokeDangerLimit ? `🚨 Smoke Alert (>=${smokeDangerLimit})` : (smokeStats.current >= smokeWarnLimit ? `⚠️ Elevated (>=${smokeWarnLimit})` : `🟢 Clear (<${smokeWarnLimit} PPM)`)}
+                    {smokeStats.current == null ? 'No Data' : (smokeStats.current >= smokeDangerLimit ? `🚨 Smoke Alert (>=${smokeDangerLimit})` : (smokeStats.current >= smokeWarnLimit ? `⚠️ Elevated (>=${smokeWarnLimit})` : `🟢 Clear (<${smokeWarnLimit} PPM)`))}
                   </span>
                 </div>
 
                 {/* Stock Ticker Strip */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '0.25rem', flexWrap: 'wrap' }}>
-                  <span>Min: <strong style={{ color: 'var(--text-primary)' }}>{smokeStats.min} PPM</strong></span>
+                  <span>Min: <strong style={{ color: 'var(--text-primary)' }}>{smokeStats.min == null ? '—' : `${smokeStats.min} PPM`}</strong></span>
                   <span>•</span>
-                  <span>Max: <strong style={{ color: 'var(--text-primary)' }}>{smokeStats.max} PPM</strong></span>
+                  <span>Max: <strong style={{ color: 'var(--text-primary)' }}>{smokeStats.max == null ? '—' : `${smokeStats.max} PPM`}</strong></span>
                   <span>•</span>
-                  <span>Avg: <strong style={{ color: 'var(--text-primary)' }}>{smokeStats.avg} PPM</strong></span>
+                  <span>Avg: <strong style={{ color: 'var(--text-primary)' }}>{smokeStats.avg == null ? '—' : `${smokeStats.avg} PPM`}</strong></span>
                   <span>•</span>
-                  <span style={{ color: smokeStats.change <= 0 ? '#10b981' : '#ef4444', fontWeight: '700', display: 'flex', alignItems: 'center', gap: '0.15rem' }}>
-                    {smokeStats.change >= 0 ? <TrendingUp size={12} /> : <TrendingDown size={12} />}
-                    {smokeStats.change >= 0 ? `+${smokeStats.change}` : smokeStats.change} PPM ({smokeStats.changePct}%)
+                  <span style={{ color: (smokeStats.change ?? 0) <= 0 ? '#10b981' : '#ef4444', fontWeight: '700', display: 'flex', alignItems: 'center', gap: '0.15rem' }}>
+                    {(smokeStats.change ?? 0) >= 0 ? <TrendingUp size={12} /> : <TrendingDown size={12} />}
+                    {smokeStats.change == null ? '—' : `${smokeStats.change >= 0 ? `+${smokeStats.change}` : smokeStats.change} PPM (${smokeStats.changePct}%)`}
                   </span>
                 </div>
               </div>
@@ -2479,26 +2506,26 @@ const Analysis = () => {
                   <h3 style={{ fontSize: '1.05rem', color: 'var(--text-primary)', fontWeight: '800', margin: 0 }}>
                     Water Level
                   </h3>
-                  <span style={{ fontSize: '1.45rem', fontWeight: '800', color: isWaterAlert(waterStats.current) ? '#ef4444' : '#3b82f6', letterSpacing: '-0.4px' }}>
-                    {isWaterAlert(waterStats.current) ? 'Low' : 'High'}
+                  <span style={{ fontSize: '1.45rem', fontWeight: '800', color: waterStats.current == null ? 'var(--text-secondary)' : (isWaterAlert(waterStats.current) ? '#ef4444' : '#3b82f6'), letterSpacing: '-0.4px' }}>
+                    {waterStats.current == null ? '—' : (isWaterAlert(waterStats.current) ? 'Low' : 'High')}
                   </span>
                   <span style={{ 
                     fontSize: '0.72rem', 
                     fontWeight: '700', 
                     padding: '0.15rem 0.55rem', 
                     borderRadius: '12px', 
-                    background: !isWaterAlert(waterStats.current) ? 'rgba(16, 185, 129, 0.12)' : 'rgba(239, 68, 68, 0.12)',
-                    color: !isWaterAlert(waterStats.current) ? '#059669' : '#dc2626'
+                    background: waterStats.current == null ? 'rgba(148, 163, 184, 0.14)' : (!isWaterAlert(waterStats.current) ? 'rgba(16, 185, 129, 0.12)' : 'rgba(239, 68, 68, 0.12)'),
+                    color: waterStats.current == null ? 'var(--text-secondary)' : (!isWaterAlert(waterStats.current) ? '#059669' : '#dc2626')
                   }}>
-                    {!isWaterAlert(waterStats.current) ? '🟢 High Level (Normal)' : '⚠️ Low Level (Refill)'}
+                    {waterStats.current == null ? 'No Water Data' : (!isWaterAlert(waterStats.current) ? '🟢 High Level (Normal)' : '⚠️ Low Level (Refill)')}
                   </span>
                 </div>
 
                 {/* Stock Ticker Strip */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '0.25rem', flexWrap: 'wrap' }}>
-                  <span>Current State: <strong style={{ color: !isWaterAlert(waterStats.current) ? '#10b981' : '#ef4444' }}>{!isWaterAlert(waterStats.current) ? 'High' : 'Low'}</strong></span>
+                  <span>Current State: <strong style={{ color: waterStats.current == null ? 'var(--text-secondary)' : (!isWaterAlert(waterStats.current) ? '#10b981' : '#ef4444') }}>{waterStats.current == null ? '—' : (!isWaterAlert(waterStats.current) ? 'High' : 'Low')}</strong></span>
                   <span>•</span>
-                  <span>Supply Status: <strong style={{ color: !isWaterAlert(waterStats.current) ? '#10b981' : '#ef4444' }}>{!isWaterAlert(waterStats.current) ? 'Normal Continuous' : 'Low Level Warning'}</strong></span>
+                  <span>Supply Status: <strong style={{ color: waterStats.current == null ? 'var(--text-secondary)' : (!isWaterAlert(waterStats.current) ? '#10b981' : '#ef4444') }}>{waterStats.current == null ? 'Unavailable' : (!isWaterAlert(waterStats.current) ? 'Normal Continuous' : 'Low Level Warning')}</strong></span>
                 </div>
               </div>
             </div>
@@ -2528,7 +2555,7 @@ const Analysis = () => {
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border-color)" opacity={0.5} />
                 <XAxis dataKey="date" axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: 'var(--text-secondary)' }} />
                 <YAxis domain={[0, 100]} ticks={[15, 85]} tickFormatter={(v) => v >= 50 ? 'High' : 'Low'} axisLine={false} tickLine={false} tick={{ fontSize: 10.5, fontWeight: 700, fill: 'var(--text-secondary)' }} />
-                <RechartsTooltip content={<StockTooltip valueFormatter={(v) => isWaterAlert(v) ? 'Low' : 'High'} metricName="Water Level" benchmark="State: High / Low" />} />
+                <RechartsTooltip content={<StockTooltip valueFormatter={(v) => (v == null ? '—' : (isWaterAlert(v) ? 'Low' : 'High'))} metricName="Water Level" benchmark="State: High / Low" />} />
                 
                 {/* Benchmark Lines */}
                 <ReferenceLine y={35} stroke="#ef4444" strokeDasharray="4 4" strokeWidth={1} label={{ value: '⚠️ Refill Line (Low Level)', position: 'insideTopRight', fill: '#ef4444', fontSize: 10, fontWeight: 700 }} />

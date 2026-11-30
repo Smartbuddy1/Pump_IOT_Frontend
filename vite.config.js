@@ -102,7 +102,7 @@ const attachProxySafety = (proxy, { spoofOrigin = true } = {}) => {
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd());
-  const backendTarget = env.VITE_SERVER_URL || 'http://13.232.110.133';
+  const backendTarget = process.env.VITE_SERVER_URL || env.VITE_SERVER_URL || 'http://127.0.0.1:5000';
   const useHttps = env.VITE_HTTPS === 'true' || process.env.VITE_HTTPS === 'true' || process.argv.includes('--https');
 
   return {
@@ -117,6 +117,13 @@ export default defineConfig(({ mode }) => {
       allowedHosts: true,
       cors: true,
       proxy: {
+        '/p2t-backend': {
+          target: backendTarget,
+          changeOrigin: true,
+          ws: true,
+          rewrite: url => url.replace(/^\/p2t-backend/, ''),
+          configure: (proxy) => attachProxySafety(proxy, { spoofOrigin: false }),
+        },
         '/api': {
           target: backendTarget,
           changeOrigin: true,

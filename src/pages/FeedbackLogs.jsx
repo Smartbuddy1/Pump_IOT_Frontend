@@ -21,7 +21,7 @@ import {
   Loader2,
   X
 } from 'lucide-react';
-import api from '../services/api';
+import api, { readPages } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../hooks/useSocket';
 import { exportToPDF, exportHtmlReportToPDF } from '../utils/exportUtils';
@@ -29,21 +29,16 @@ import { LOGO_RIGHT_BASE64 } from '../utils/logoAssets';
 import PrintHeader from '../components/PrintHeader';
 import PrintFooter from '../components/PrintFooter';
 import { matchesMachineQuery } from '../utils/machineSearchUtils';
+import { isSuperAdminUser, isOmcAdminUser, isRoLevelUser } from '../utils/roleUtils';
 
 const FeedbackLogs = () => {
   const { user } = useAuth();
   const { socket } = useSocket();
   const pdfTemplateRef = useRef(null);
 
-  const isSuperAdmin = user?.role === 'Super Admin';
-  const isOmcAdmin = user?.role === 'OMC Admin' || String(user?.role || '').toLowerCase().includes('omc');
-  const isRoUser = !isOmcAdmin && !isSuperAdmin && (
-    user?.role === 'RO Manager' || 
-    user?.role === 'RO User' ||
-    String(user?.role || '').toLowerCase().includes('ro') || 
-    String(user?.role || '').toLowerCase().includes('iocl') || 
-    String(user?.name || '').toLowerCase().includes('iocl')
-  );
+  const isSuperAdmin = isSuperAdminUser(user);
+  const isOmcAdmin = isOmcAdminUser(user);
+  const isRoUser = isRoLevelUser(user);
 
   const [feedbacks, setFeedbacks] = useState([]);
   const [allRos, setAllRos] = useState([]);
@@ -62,7 +57,7 @@ const FeedbackLogs = () => {
     try {
       setLoading(true);
       const [res, roRes, omcRes] = await Promise.all([
-        api.get('/feedback'),
+        readPages('/feedback', {}),
         api.get('/ro').catch(() => ({ data: { data: [] } })),
         api.get('/omc').catch(() => ({ data: { data: [] } }))
       ]);
@@ -86,7 +81,7 @@ const FeedbackLogs = () => {
 
   useEffect(() => {
     fetchFeedbacks();
-    const interval = setInterval(fetchFeedbacks, 10000);
+    const interval = setInterval(fetchFeedbacks, 60000);
 
     const handleDataChanged = () => {
       fetchFeedbacks();
@@ -95,10 +90,13 @@ const FeedbackLogs = () => {
     window.addEventListener('app_data_updated', handleDataChanged);
     window.addEventListener('storage', handleDataChanged);
 
+    const handleNewFeedback = (newFb) => {
+      if (!newFb) return;
+      setFeedbacks(prev => (prev.some(f => f?.id != null && f.id === newFb.id) ? prev : [newFb, ...prev]));
+    };
+
     if (socket) {
-      socket.on('new_feedback', (newFb) => {
-        setFeedbacks(prev => [newFb, ...prev]);
-      });
+      socket.on('new_feedback', handleNewFeedback);
     }
 
     return () => {
@@ -106,7 +104,8 @@ const FeedbackLogs = () => {
       window.removeEventListener('app_data_updated', handleDataChanged);
       window.removeEventListener('storage', handleDataChanged);
       if (socket) {
-        socket.off('new_feedback');
+        // Pass the exact handler reference to avoid wiping unrelated listeners on the singleton socket
+        socket.off('new_feedback', handleNewFeedback);
       }
     };
   }, [socket]);
@@ -135,11 +134,11 @@ const FeedbackLogs = () => {
   // Derive specific RO and OMC for role isolation (RO Manager & OMC Admin)
   const matchedUserRo = allRos.find(r => String(r.id) === String(user?.roId || user?.ro_id));
   const currentRoName = isRoUser 
-    ? (feedbacks[0]?.ro_name || matchedUserRo?.name || user?.roName || 'Sanjivani petroleum')
+    ? (feedbacks[0]?.ro_name || matchedUserRo?.name || user?.roName || 'Retail Outlet')
     : null;
 
   const currentOmcName = (isRoUser || isOmcAdmin)
-    ? (resolveOmcName(feedbacks[0] || {}) || matchedUserRo?.omc_name || omcIdToName[String(user?.omcId || user?.omc_id)] || user?.omcName || (isRoUser ? 'HPCL' : 'IOCL'))
+    ? (resolveOmcName(feedbacks[0] || {}) || matchedUserRo?.omc_name || omcIdToName[String(user?.omcId || user?.omc_id)] || user?.omcName || 'OMC')
     : null;
 
   // Unique OMCs for filter dropdown:
@@ -325,15 +324,15 @@ const FeedbackLogs = () => {
     currentPage * itemsPerPage
   );
 
-  // Overall Statistics
-  const totalCount = feedbacks.length;
+  // Overall Statistics — based on filtered feedbacks so KPI cards reflect active filters
+  const totalCount = filteredFeedbacks.length;
   const avgRating = totalCount > 0 
-    ? (feedbacks.reduce((acc, f) => acc + Number(f.rating || 0), 0) / totalCount).toFixed(1)
-    : '5.0';
+    ? (filteredFeedbacks.reduce((acc, f) => acc + Number(f.rating || 0), 0) / totalCount).toFixed(1)
+    : '—';
 
-  const happyCount = feedbacks.filter(f => Number(f.rating) >= 4).length;
-  const csatPercentage = totalCount > 0 ? Math.round((happyCount / totalCount) * 100) : 100;
-  const lowCount = feedbacks.filter(f => Number(f.rating) <= 2).length;
+  const happyCount = filteredFeedbacks.filter(f => Number(f.rating) >= 4).length;
+  const csatPercentage = totalCount > 0 ? Math.round((happyCount / totalCount) * 100) : 0;
+  const lowCount = filteredFeedbacks.filter(f => Number(f.rating) <= 2).length;
 
   const formatDisplayDate = (dStr) => {
     if (!dStr) return '-';
@@ -626,7 +625,7 @@ const FeedbackLogs = () => {
           <Search size={18} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-secondary)' }} />
           <input
             type="text"
-            placeholder="Search by Machine, RO, OMC, Comment, Date..."
+            placeholder={isRoUser ? "Search by Machine, Comment, Date..." : isOmcAdmin ? "Search by Machine, RO, Comment, Date..." : "Search by Machine, RO, OMC, Comment, Date..."}
             value={searchTerm}
             onChange={(e) => {
               setSearchTerm(e.target.value);
@@ -698,49 +697,7 @@ const FeedbackLogs = () => {
           </select>
 
           {/* OMC filter / specific display */}
-          {isRoUser ? (
-            <div
-              title={`Assigned OMC: ${currentOmcName}`}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '0.4rem',
-                padding: '0.6rem 0.85rem',
-                borderRadius: '8px',
-                border: '1px solid var(--border-color)',
-                background: 'var(--surface-bg)',
-                color: 'var(--text-primary)',
-                fontSize: '0.82rem',
-                fontWeight: '700',
-                cursor: 'default',
-                boxShadow: '0 1px 2px rgba(0,0,0,0.02)'
-              }}
-            >
-              <Fuel size={14} color="#3b82f6" />
-              <span>{currentOmcName}</span>
-            </div>
-          ) : isOmcAdmin ? (
-            <div
-              title={`Assigned OMC: ${currentOmcName}`}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '0.4rem',
-                padding: '0.6rem 0.85rem',
-                borderRadius: '8px',
-                border: '1px solid var(--border-color)',
-                background: 'var(--surface-bg)',
-                color: 'var(--text-primary)',
-                fontSize: '0.82rem',
-                fontWeight: '700',
-                cursor: 'default',
-                boxShadow: '0 1px 2px rgba(0,0,0,0.02)'
-              }}
-            >
-              <Fuel size={14} color="#3b82f6" />
-              <span>{currentOmcName}</span>
-            </div>
-          ) : (
+          {(isRoUser || isOmcAdmin) ? null : (
             <select
               value={omcFilter}
               onChange={(e) => {
@@ -767,28 +724,7 @@ const FeedbackLogs = () => {
           )}
 
           {/* RO filter / specific display */}
-          {isRoUser ? (
-            <div
-              title={`Assigned Petrol Pump: ${currentRoName}`}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '0.4rem',
-                padding: '0.6rem 0.85rem',
-                borderRadius: '8px',
-                border: '1px solid var(--border-color)',
-                background: 'var(--surface-bg)',
-                color: 'var(--text-primary)',
-                fontSize: '0.82rem',
-                fontWeight: '700',
-                cursor: 'default',
-                boxShadow: '0 1px 2px rgba(0,0,0,0.02)'
-              }}
-            >
-              <MapPin size={14} color="#10b981" />
-              <span>{currentRoName}</span>
-            </div>
-          ) : (
+          {isRoUser ? null : (
             <select
               value={roFilter}
               onChange={(e) => {
@@ -854,8 +790,12 @@ const FeedbackLogs = () => {
           <thead className="screen-table-head" style={{ backgroundColor: 'var(--bg-color)', borderBottom: '1px solid var(--border-color)' }}>
             <tr>
               <th style={{ padding: '1rem 1.25rem', fontWeight: '700', width: '130px' }}>MACHINE ID</th>
-              <th style={{ padding: '1rem 1.25rem', fontWeight: '700' }}>PETROL PUMP (RO)</th>
-              <th style={{ padding: '1rem 1.25rem', fontWeight: '700', width: '110px' }}>OMC</th>
+              {!isRoUser && (
+                <>
+                  <th style={{ padding: '1rem 1.25rem', fontWeight: '700' }}>PETROL PUMP (RO)</th>
+                  {!isOmcAdmin && <th style={{ padding: '1rem 1.25rem', fontWeight: '700', width: '110px' }}>OMC</th>}
+                </>
+              )}
               <th style={{ padding: '1rem 1.25rem', fontWeight: '700', width: '140px' }}>RATING</th>
               <th style={{ padding: '1rem 1.25rem', fontWeight: '700' }}>CUSTOMER REASONS</th>
               <th style={{ padding: '1rem 1.25rem', fontWeight: '700' }}>COMMENTS</th>
@@ -867,8 +807,12 @@ const FeedbackLogs = () => {
           <thead className="print-only-head">
             <tr style={{ background: '#059669', color: '#ffffff', borderBottom: '2px solid #047857' }}>
               <th style={{ padding: '8px 10px', fontWeight: '700' }}>MACHINE ID</th>
-              <th style={{ padding: '8px 10px', fontWeight: '700' }}>PETROL PUMP (RO)</th>
-              <th style={{ padding: '8px 10px', fontWeight: '700' }}>OMC</th>
+              {!isRoUser && (
+                <>
+                  <th style={{ padding: '8px 10px', fontWeight: '700' }}>PETROL PUMP (RO)</th>
+                  {!isOmcAdmin && <th style={{ padding: '8px 10px', fontWeight: '700' }}>OMC</th>}
+                </>
+              )}
               <th style={{ padding: '8px 10px', fontWeight: '700' }}>RATING</th>
               <th style={{ padding: '8px 10px', fontWeight: '700' }}>REASONS / ISSUES</th>
               <th style={{ padding: '8px 10px', fontWeight: '700' }}>COMMENTS</th>
@@ -911,31 +855,36 @@ const FeedbackLogs = () => {
                     </span>
                   </td>
 
-                  {/* Petrol Pump (RO) */}
-                  <td style={{ padding: '1.25rem', verticalAlign: 'top' }}>
-                    <div style={{ fontWeight: '600', color: 'var(--text-primary)' }}>
-                      {fb.ro_name || 'Retail Outlet Pump'}
-                    </div>
-                    {fb.ro_location && (
-                      <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: '4px', marginTop: '2px' }}>
-                        <MapPin size={12} /> {fb.ro_location}
-                      </div>
-                    )}
-                  </td>
+                  {/* Petrol Pump (RO) & OMC */}
+                  {!isRoUser && (
+                    <>
+                      <td style={{ padding: '1.25rem', verticalAlign: 'top' }}>
+                        <div style={{ fontWeight: '600', color: 'var(--text-primary)' }}>
+                          {fb.ro_name || 'Retail Outlet Pump'}
+                        </div>
+                        {fb.ro_location && (
+                          <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: '4px', marginTop: '2px' }}>
+                            <MapPin size={12} /> {fb.ro_location}
+                          </div>
+                        )}
+                      </td>
 
-                  {/* OMC */}
-                  <td style={{ padding: '1.25rem', verticalAlign: 'top' }}>
-                    <span style={{
-                      fontSize: '0.75rem',
-                      fontWeight: '700',
-                      color: '#3b82f6',
-                      background: 'rgba(59, 130, 246, 0.1)',
-                      padding: '0.2rem 0.55rem',
-                      borderRadius: '4px'
-                    }}>
-                      {resolveOmcName(fb) || fb.omc_name || 'OMC'}
-                    </span>
-                  </td>
+                      {!isOmcAdmin && (
+                        <td style={{ padding: '1.25rem', verticalAlign: 'top' }}>
+                          <span style={{
+                            fontSize: '0.75rem',
+                            fontWeight: '700',
+                            color: '#3b82f6',
+                            background: 'rgba(59, 130, 246, 0.1)',
+                            padding: '0.2rem 0.55rem',
+                            borderRadius: '4px'
+                          }}>
+                            {resolveOmcName(fb) || fb.omc_name || 'OMC'}
+                          </span>
+                        </td>
+                      )}
+                    </>
+                  )}
 
                   {/* Rating Stars & Badge */}
                   <td style={{ padding: '1.25rem', verticalAlign: 'top' }}>
@@ -1032,7 +981,7 @@ const FeedbackLogs = () => {
               );
             }) : (
               <tr>
-                <td colSpan="7" style={{ padding: '3rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
+                <td colSpan={isRoUser ? 5 : (isOmcAdmin ? 6 : 7)} style={{ padding: '3rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
                   No customer feedbacks found matching your filters.
                 </td>
               </tr>
@@ -1044,9 +993,13 @@ const FeedbackLogs = () => {
             {filteredFeedbacks.map((fb, idx) => (
               <tr key={`print-${idx}`} style={{ borderBottom: '1px solid #cbd5e1' }}>
                 <td style={{ padding: '6px 8px', fontWeight: 'bold' }}>{fb.display_machine_name || fb.machine_name}</td>
-                <td style={{ padding: '6px 8px' }}>{fb.ro_name || 'Retail Outlet'}</td>
-                <td style={{ padding: '6px 8px' }}>{resolveOmcName(fb) || fb.omc_name || 'OMC'}</td>
-                <td style={{ padding: '6px 8px', textAlign: 'center', fontWeight: 'bold' }}>★ {Number(fb.rating).toFixed(1)}</td>
+                {!isRoUser && (
+                  <>
+                    <td style={{ padding: '6px 8px' }}>{fb.ro_name || 'Retail Outlet'}</td>
+                    {!isOmcAdmin && <td style={{ padding: '6px 8px' }}>{resolveOmcName(fb) || fb.omc_name || 'OMC'}</td>}
+                  </>
+                )}
+                <td style={{ padding: '6px 8px', textAlign: 'center', fontWeight: 'bold' }}>★ {Number(fb.rating || 5).toFixed(1)}</td>
                 <td style={{ padding: '6px 8px' }}>{fb.reasons || '-'}</td>
                 <td style={{ padding: '6px 8px' }}>{fb.comment || '-'}</td>
                 <td style={{ padding: '6px 8px', textAlign: 'right' }}>{formatDisplayTime(fb.created_at)}</td>
@@ -1135,8 +1088,12 @@ const FeedbackLogs = () => {
           <thead>
             <tr style={{ background: '#059669', color: '#ffffff' }}>
               <th style={{ padding: '7px 8px', fontWeight: '700', border: '1px solid #047857', width: '90px' }}>MACHINE ID</th>
-              <th style={{ padding: '7px 8px', fontWeight: '700', border: '1px solid #047857', width: '135px' }}>PETROL PUMP (RO)</th>
-              <th style={{ padding: '7px 8px', fontWeight: '700', border: '1px solid #047857', width: '65px' }}>OMC</th>
+              {!isRoUser && (
+                <>
+                  <th style={{ padding: '7px 8px', fontWeight: '700', border: '1px solid #047857', width: isOmcAdmin ? '200px' : '135px' }}>PETROL PUMP (RO)</th>
+                  {!isOmcAdmin && <th style={{ padding: '7px 8px', fontWeight: '700', border: '1px solid #047857', width: '65px' }}>OMC</th>}
+                </>
+              )}
               <th style={{ padding: '7px 8px', fontWeight: '700', border: '1px solid #047857', textAlign: 'center', width: '60px' }}>RATING</th>
               <th style={{ padding: '7px 8px', fontWeight: '700', border: '1px solid #047857', width: '145px' }}>CUSTOMER REASONS</th>
               <th style={{ padding: '7px 8px', fontWeight: '700', border: '1px solid #047857', width: '185px' }}>CUSTOMER COMMENTS</th>
@@ -1156,13 +1113,19 @@ const FeedbackLogs = () => {
                   <td style={{ padding: '6px 8px', fontWeight: 'bold', border: '1px solid #cbd5e1', color: '#6d28d9' }}>
                     {fb.display_machine_name || fb.machine_name || ('SBP2T' + fb.machine_id)}
                   </td>
-                  <td style={{ padding: '6px 8px', border: '1px solid #cbd5e1' }}>
-                    <div style={{ fontWeight: '600', color: '#0f172a' }}>{fb.ro_name || 'Retail Outlet'}</div>
-                    {fb.ro_location && <div style={{ fontSize: '8.5px', color: '#64748b' }}>{fb.ro_location}</div>}
-                  </td>
-                  <td style={{ padding: '6px 8px', border: '1px solid #cbd5e1', fontWeight: '600' }}>
-                    {resolveOmcName(fb) || fb.omc_name || 'OMC'}
-                  </td>
+                  {!isRoUser && (
+                    <>
+                      <td style={{ padding: '6px 8px', border: '1px solid #cbd5e1' }}>
+                        <div style={{ fontWeight: '600', color: '#0f172a' }}>{fb.ro_name || 'Retail Outlet'}</div>
+                        {fb.ro_location && <div style={{ fontSize: '8.5px', color: '#64748b' }}>{fb.ro_location}</div>}
+                      </td>
+                      {!isOmcAdmin && (
+                        <td style={{ padding: '6px 8px', border: '1px solid #cbd5e1', fontWeight: '600' }}>
+                          {resolveOmcName(fb) || fb.omc_name || 'OMC'}
+                        </td>
+                      )}
+                    </>
+                  )}
                   <td style={{ padding: '6px 8px', textAlign: 'center', border: '1px solid #cbd5e1' }}>
                     <span style={{
                       display: 'inline-block',
@@ -1203,7 +1166,7 @@ const FeedbackLogs = () => {
               );
             }) : (
               <tr>
-                <td colSpan="7" style={{ padding: '16px', textAlign: 'center', color: '#64748b' }}>
+                <td colSpan={isRoUser ? 5 : (isOmcAdmin ? 6 : 7)} style={{ padding: '16px', textAlign: 'center', color: '#64748b' }}>
                   No feedbacks recorded.
                 </td>
               </tr>

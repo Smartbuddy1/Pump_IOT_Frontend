@@ -12,7 +12,6 @@ class ErrorBoundary extends React.Component {
 
   componentDidCatch(error, errorInfo) {
     console.error("ErrorBoundary caught an error:", error, errorInfo);
-    this.setState({ error, errorInfo });
   }
 
   handleReload = () => {
@@ -24,7 +23,8 @@ class ErrorBoundary extends React.Component {
     sessionStorage.removeItem('user');
     localStorage.removeItem('token');
     localStorage.removeItem('user');
-    window.location.href = `${import.meta.env.BASE_URL}login`;
+    const base = String(import.meta.env.BASE_URL || '/');
+    window.location.href = `${base.endsWith('/') ? base : `${base}/`}login`;
   };
 
   render() {
@@ -69,26 +69,8 @@ class ErrorBoundary extends React.Component {
               Dashboard Loaded With An Issue
             </h2>
             <p style={{ color: '#64748b', fontSize: '0.95rem', marginBottom: '1.5rem', lineHeight: '1.5' }}>
-              A temporary display error occurred while rendering the dashboard. Please click reload to refresh your session.
+              A temporary display error occurred while rendering this view. Please reload the page or reset your session to continue.
             </p>
-
-            {this.state.error && (
-              <div style={{
-                backgroundColor: '#f8fafc',
-                border: '1px solid #e2e8f0',
-                borderRadius: '8px',
-                padding: '0.75rem',
-                fontSize: '0.8rem',
-                color: '#dc2626',
-                textAlign: 'left',
-                marginBottom: '1.5rem',
-                maxHeight: '120px',
-                overflowY: 'auto',
-                fontFamily: 'monospace'
-              }}>
-                {this.state.error.toString()}
-              </div>
-            )}
 
             <div style={{ display: 'flex', gap: '1rem', justifyContent: 'center' }}>
               <button

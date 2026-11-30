@@ -15,8 +15,32 @@ server {
     gzip on;
     gzip_types text/plain text/css application/json application/javascript text/xml application/xml application/xml+rss text/javascript;
 
+    location = / { return 302 /p2t/; }
+
     # Support /p2t/ subpath
-    location ^~ /p2t/ {
+    location ^~ /p2t-backend/ {
+        proxy_pass http://backend:5000/;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # Static Assets Caching (placed before /p2t/ without ^~ so assets are matched and cached)
+    location ~* ^/p2t/(.+\.(js|css|png|jpg|jpeg|gif|ico|svg|woff|woff2|ttf|eot))$ {
+        rewrite ^/p2t/(.*)$ /$1 break;
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+    }
+
+    location ~* \.(js|css|png|jpg|jpeg|gif|ico|svg|woff|woff2|ttf|eot)$ {
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+    }
+
+    location /p2t/ {
         alias /usr/share/nginx/html/;
         try_files $uri $uri/ /index.html;
     }
@@ -24,11 +48,5 @@ server {
     # React Router SPA routes support
     location / {
         try_files $uri $uri/ /index.html;
-    }
-
-    # Static Assets Caching
-    location ~* \.(js|css|png|jpg|jpeg|gif|ico|svg|woff|woff2|ttf|eot)$ {
-        expires 1y;
-        add_header Cache-Control "public, immutable";
     }
 }

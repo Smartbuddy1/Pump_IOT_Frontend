@@ -15,24 +15,27 @@ import {
   RefreshCw,
   QrCode
 } from 'lucide-react';
-import api from '../services/api';
+import { readPages } from '../services/api';
 import { useSocket } from '../hooks/useSocket';
 
 const RecentFeedbackCard = () => {
   const [feedbacks, setFeedbacks] = useState([]);
   const [loading, setLoading] = useState(true);
   const [selectedFilter, setSelectedFilter] = useState('ALL'); // 'ALL', '5', '4', '3', 'LOW'
+  const [errorMsg, setErrorMsg] = useState('');
   const { socket } = useSocket();
 
   const fetchFeedbacks = async () => {
     try {
       setLoading(true);
-      const res = await api.get('/feedback');
+      setErrorMsg('');
+      const res = await readPages('/feedback', {});
       if (res.data?.data) {
-        setFeedbacks(res.data.data);
+        setFeedbacks(Array.isArray(res.data.data) ? res.data.data : []);
       }
     } catch (err) {
       console.error('Error fetching feedbacks:', err);
+      setErrorMsg('Unable to load recent feedback logs.');
     } finally {
       setLoading(false);
     }
@@ -41,15 +44,18 @@ const RecentFeedbackCard = () => {
   useEffect(() => {
     fetchFeedbacks();
 
+    const handleNewFeedback = (newFb) => {
+      if (!newFb) return;
+      setFeedbacks((prev) => (prev.some(f => f?.id != null && f.id === newFb.id) ? prev : [newFb, ...prev]));
+    };
+
     if (socket) {
-      socket.on('new_feedback', (newFb) => {
-        setFeedbacks((prev) => [newFb, ...prev]);
-      });
+      socket.on('new_feedback', handleNewFeedback);
     }
 
     return () => {
       if (socket) {
-        socket.off('new_feedback');
+        socket.off('new_feedback', handleNewFeedback);
       }
     };
   }, [socket]);
@@ -58,10 +64,10 @@ const RecentFeedbackCard = () => {
   const totalCount = feedbacks.length;
   const avgRating = totalCount > 0 
     ? (feedbacks.reduce((acc, f) => acc + Number(f.rating || 0), 0) / totalCount).toFixed(1)
-    : '5.0';
+    : '—';
 
   const happyCount = feedbacks.filter(f => Number(f.rating) >= 4).length;
-  const csatPercentage = totalCount > 0 ? Math.round((happyCount / totalCount) * 100) : 100;
+  const csatPercentage = totalCount > 0 ? Math.round((happyCount / totalCount) * 100) : 0;
 
   // Filtered List
   const filteredFeedbacks = feedbacks.filter(f => {
@@ -77,6 +83,7 @@ const RecentFeedbackCard = () => {
     if (!dateStr) return 'Recently';
     try {
       const d = new Date(dateStr);
+      if (isNaN(d.getTime())) return 'Recently';
       const now = new Date();
       const diffSecs = Math.floor((now - d) / 1000);
       if (diffSecs < 60) return 'Just now';
@@ -322,7 +329,7 @@ const RecentFeedbackCard = () => {
                 const r = Number(fb.rating || 5);
                 const isLow = r <= 2;
                 const isHigh = r >= 4;
-                const machineId = fb.display_machine_name || fb.machine_name || (fb.machine_id ? `SBP2T${fb.machine_id}` : 'SBP2T501');
+                const machineId = fb.display_machine_name || fb.machine_name || (fb.machine_id ? `Machine #${fb.machine_id}` : 'Unknown Machine');
 
                 return (
                   <tr
@@ -462,7 +469,9 @@ const RecentFeedbackCard = () => {
                         {formatTimeAgo(fb.created_at)}
                       </div>
                       <div style={{ fontSize: '0.7rem', opacity: 0.85, marginTop: '2px', color: '#6366f1', fontWeight: '500' }}>
-                        {fb.created_at ? new Date(fb.created_at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase() : ''}
+                        {fb.created_at && !isNaN(new Date(fb.created_at).getTime())
+                          ? new Date(fb.created_at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase()
+                          : ''}
                       </div>
                     </td>
                   </tr>

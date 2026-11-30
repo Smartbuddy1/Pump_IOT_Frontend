@@ -4,6 +4,8 @@
  * (Super Admin Dashboard, OMC Dashboard, and RO Dashboard).
  */
 
+import { isSuperAdminUser, isOmcAdminUser, isRoLevelUser } from './roleUtils';
+
 const toLocalYmd = (val) => {
   const d = val instanceof Date ? val : new Date(val || Date.now());
   if (isNaN(d.getTime())) {
@@ -20,23 +22,27 @@ export const getConsolidatedAlerts = ({
   omcs = [],
   user = null
 }) => {
-  const isSuperAdmin = user?.role === 'Super Admin';
-  const isOmcAdmin = user?.role === 'OMC Admin' || String(user?.role || '').toLowerCase().includes('omc');
-  const isRoUser = !isOmcAdmin && !isSuperAdmin && (
-    user?.role === 'RO Manager' || 
-    user?.role === 'RO User' || 
-    String(user?.role || '').toLowerCase().includes('ro') || 
-    String(user?.role || '').toLowerCase().includes('iocl') || 
-    String(user?.name || '').toLowerCase().includes('iocl')
-  );
+  const isSuperAdmin = isSuperAdminUser(user);
+  const isOmcAdmin = isOmcAdminUser(user);
+  const isRoUser = isRoLevelUser(user);
   const userOmcId = user?.omcId || user?.omc_id;
   const todayYmd = toLocalYmd(new Date());
+  const pickNumLimit = (camelVal, snakeVal, fallback) => {
+    const raw = camelVal ?? snakeVal;
+    if (raw === undefined || raw === null || raw === '') return fallback;
+    const parsed = parseFloat(raw);
+    return Number.isFinite(parsed) ? parsed : fallback;
+  };
+
   const isMachineInactive = (m) => {
     if (!m) return false;
     const statusStr = String(m.status || '').toLowerCase();
     const matchedRo = ros.find(r => String(r.id) === String(m.ro_id || m.roId) || (m.roName && r.name === m.roName));
-    const roInactive = matchedRo && String(matchedRo.status || '').toLowerCase() === 'inactive';
-    return statusStr === 'inactive' || statusStr === 'offline' || roInactive;
+    const roInactive = (matchedRo && String(matchedRo.status || '').toLowerCase() === 'inactive') || String(m.ro_status || '').toLowerCase() === 'inactive';
+    const parentOmcId = matchedRo?.omc_id ?? matchedRo?.omcId;
+    const matchedOmc = parentOmcId != null ? omcs.find(o => String(o.id) === String(parentOmcId) || String(o.db_id) === String(parentOmcId)) : null;
+    const omcInactive = (matchedOmc && String(matchedOmc.status || '').toLowerCase() === 'inactive') || String(m.omc_status || '').toLowerCase() === 'inactive';
+    return statusStr === 'inactive' || statusStr === 'offline' || roInactive || omcInactive;
   };
 
   let activeMachinesForUser = machines;
@@ -47,10 +53,10 @@ export const getConsolidatedAlerts = ({
     const myOmc = omcs.find(o => 
       (userOmcId && (String(o.id) === String(userOmcId) || String(o.db_id) === String(userOmcId))) ||
       (userContact && (String(o.contact || '').trim() === userContact || String(o.credentials?.username || '').trim() === userContact))
-    ) || (userOmcId ? { id: userOmcId } : (omcs.length > 0 ? omcs[0] : null));
+    ) || (userOmcId ? { id: userOmcId } : null);
 
     const myOmcId = String(myOmc?.id || userOmcId || '');
-    let myRos = myOmcId ? ros.filter(r => String(r.omc_id) === myOmcId || String(r.omcId) === myOmcId) : ros;
+    const myRos = myOmcId ? ros.filter(r => String(r.omc_id) === myOmcId || String(r.omcId) === myOmcId) : [];
     const myRoIdsSet = new Set(myRos.map(r => String(r.id)));
 
     activeMachinesForUser = machines.filter(m => {
@@ -58,14 +64,10 @@ export const getConsolidatedAlerts = ({
       return myRoIdsSet.has(mRo);
     });
 
-    if (activeMachinesForUser.length === 0 && machines.length > 0 && myRos.length === 0) {
-      activeMachinesForUser = machines;
-    }
-
     const validMachineNamesSet = new Set(activeMachinesForUser.map(m => String(m.name || m.id).toLowerCase()));
     const validMachineIdsSet = new Set(activeMachinesForUser.map(m => String(m.db_id || m.id || '').toLowerCase()));
 
-    const omcMatchedIncoming = filteredRawAlerts.filter(a => {
+    filteredRawAlerts = filteredRawAlerts.filter(a => {
       const aMid = String(a.machine_id || a.machineId || a.machineName || '').toLowerCase();
       const aRoId = String(a.ro_id || a.roId || '');
 
@@ -73,10 +75,6 @@ export const getConsolidatedAlerts = ({
              validMachineIdsSet.has(aMid) || 
              myRoIdsSet.has(aRoId);
     });
-
-    if (omcMatchedIncoming.length > 0) {
-      filteredRawAlerts = omcMatchedIncoming;
-    }
   } else if (isRoUser) {
     const userRoId = String(user?.roId || user?.ro_id || '');
     if (userRoId) {
@@ -88,7 +86,13 @@ export const getConsolidatedAlerts = ({
         const aRoId = String(a.ro_id || a.roId || '');
         return validNames.has(aMid) || validIds.has(aMid) || aRoId === userRoId;
       });
+    } else {
+      activeMachinesForUser = [];
+      filteredRawAlerts = [];
     }
+  } else if (!isSuperAdmin) {
+    activeMachinesForUser = [];
+    filteredRawAlerts = [];
   }
 
   // Filter out customer feedback / cleanliness complaints from Alerts (Feedbacks belong to /feedbacks logs)
@@ -107,10 +111,6 @@ export const getConsolidatedAlerts = ({
       String(m.name).toLowerCase() === alertMacStr.toLowerCase() || 
       String(m.id).toLowerCase() === alertMacStr.toLowerCase() || 
       String(m.db_id) === alertMacStr
-    ) || machines.find(m => 
-      String(m.name).toLowerCase() === alertMacStr.toLowerCase() || 
-      String(m.id).toLowerCase() === alertMacStr.toLowerCase() || 
-      String(m.db_id) === alertMacStr
     );
     
     let resolvedRo = null;
@@ -122,7 +122,7 @@ export const getConsolidatedAlerts = ({
     }
     let roName = resolvedRo ? resolvedRo.name : (machine?.roName || alert.roName || alert.ro || 'Retail Outlet');
     let roId = resolvedRo ? resolvedRo.id : (machine?.ro_id || machine?.roId || alert.ro_id || alert.roId || '');
-    if (!roName || roName === 'Unassigned' || roName.toLowerCase() === 'radha') {
+    if (!roName || roName === 'Unassigned') {
       roName = machine?.roName || 'Retail Outlet';
     }
 
@@ -143,7 +143,7 @@ export const getConsolidatedAlerts = ({
     if (rawDate === todayYmd && (isMachineInactive(machine) || roIsInactive)) {
       return null;
     }
-    let displayMachineId = machine?.name || alert.machineName || alert.machine_name || (isNaN(Number(alertMacStr)) ? alertMacStr : '') || (machine ? machine.id : '') || alertMacStr || 'SBP2T1001';
+    let displayMachineId = machine?.name || alert.machineName || alert.machine_name || (isNaN(Number(alertMacStr)) ? alertMacStr : '') || (machine ? machine.id : '') || alertMacStr || 'Unknown Machine';
 
     let severity = alert.severity;
     if (severity === 'Danger' && (msg.includes('water level low') || msg.includes('moderate odour') || msg.includes('low temperature') || msg.includes('low humidity') || msg.includes('low odour'))) {
@@ -189,11 +189,11 @@ export const getConsolidatedAlerts = ({
     const now = machineTime && !isNaN(new Date(machineTime).getTime()) ? new Date(machineTime) : new Date();
     const nowIso = now.toISOString();
 
-    // Temperature (>= 41 Danger, <= 20 Low)
-    const rawT = String(m.live_temp || m.liveTemp || '').replace(/[^\d.-]/g, '');
-    const numT = parseFloat(rawT);
-    const dangerT = parseFloat(m.tempLimitDanger || 41);
-    const lowT = parseFloat(m.tempLimitLow || 20);
+    // Temperature (>= dangerT Danger, <= lowT Low)
+    const rawT = String(m.live_temp ?? m.liveTemp ?? '').replace(/[^\d.-]/g, '');
+    const numT = rawT === '' ? NaN : parseFloat(rawT);
+    const dangerT = pickNumLimit(m.tempLimitDanger, m.temp_limit_danger, 41);
+    const lowT = pickNumLimit(m.tempLimitLow, m.temp_limit_low, 20);
     if (!isNaN(numT)) {
       if (numT >= dangerT) {
         liveAlerts.push({
@@ -214,7 +214,7 @@ export const getConsolidatedAlerts = ({
           rawDate: toLocalYmd(now),
           rawTime: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase()
         });
-      } else if (numT > 0 && numT <= lowT) {
+      } else if (numT <= lowT) {
         liveAlerts.push({
           id: `live-temp-low-${mId}`,
           machineId: mId,
@@ -236,11 +236,14 @@ export const getConsolidatedAlerts = ({
       }
     }
 
-    // Water (Low / Empty)
-    const rawW = String(m.live_water || m.liveWater || '').replace('%', '').trim().toLowerCase();
-    const numW = parseInt(rawW, 10);
-    const isWTrigger = String(m.waterLevelTrigger ?? m.waterLimitLow ?? 'Low').toLowerCase() !== 'disabled';
-    const isWLow = isWTrigger && (rawW === 'low' || rawW === 'empty' || rawW.includes('low') || rawW.includes('empty') || (rawW !== 'normal' && !isNaN(numW) && numW > 0 && numW <= 25));
+    // Water (Low / Empty / binary 0 / percentage <= 20%)
+    const rawW = String(m.live_water ?? m.liveWater ?? '').replace('%', '').trim().toLowerCase();
+    const numW = rawW === '' ? NaN : parseFloat(rawW);
+    const isWTrigger = String(m.waterLevelTrigger ?? m.water_level_trigger ?? m.waterLimitLow ?? 'Low').toLowerCase() !== 'disabled';
+    const isWLow = isWTrigger && rawW !== '' && (
+      rawW === '0' || rawW === 'low' || rawW === 'empty' || rawW.includes('low') || rawW.includes('empty') ||
+      (rawW !== 'normal' && rawW !== '1' && !isNaN(numW) && numW <= 20)
+    );
     if (isWLow) {
       liveAlerts.push({
         id: `live-water-${mId}`,
@@ -262,10 +265,10 @@ export const getConsolidatedAlerts = ({
       });
     }
 
-    // Odour (>= 71 Danger alert only, clean/low odour <= 40 is good and does not trigger an alert)
-    const rawO = String(m.live_odour || m.liveOdour || '').replace(/[^\d.-]/g, '');
-    const numO = parseFloat(rawO);
-    const dangerO = parseFloat(m.odourLimitDanger || 71);
+    // Odour (>= dangerO Danger alert only)
+    const rawO = String(m.live_odour ?? m.liveOdour ?? '').replace(/[^\d.-]/g, '');
+    const numO = rawO === '' ? NaN : parseFloat(rawO);
+    const dangerO = pickNumLimit(m.odourLimitDanger, m.odour_limit_danger, 71);
     if (!isNaN(numO)) {
       if (numO >= dangerO) {
         liveAlerts.push({
@@ -289,11 +292,10 @@ export const getConsolidatedAlerts = ({
       }
     }
 
-    // NH3 (<= 25 Low, >= 50 Danger)
-    const rawNh3 = String(m.live_nh3 || m.liveNh3 || '').replace(/[^\d.-]/g, '');
-    const numNh3 = parseFloat(rawNh3);
-    const dangerNh3 = parseFloat(m.nh3LimitDanger || 50);
-    const lowNh3 = parseFloat(m.nh3LimitLow || 25);
+    // NH3 (>= dangerNh3 Danger)
+    const rawNh3 = String(m.live_nh3 ?? m.liveNh3 ?? '').replace(/[^\d.-]/g, '');
+    const numNh3 = rawNh3 === '' ? NaN : parseFloat(rawNh3);
+    const dangerNh3 = pickNumLimit(m.nh3LimitDanger, m.nh3_limit_danger, 50);
     if (!isNaN(numNh3)) {
       if (numNh3 >= dangerNh3) {
         liveAlerts.push({
@@ -317,11 +319,10 @@ export const getConsolidatedAlerts = ({
       }
     }
 
-    // H2S (<= 10 Low, >= 20 Danger)
-    const rawH2s = String(m.live_h2s || m.liveH2s || '').replace(/[^\d.-]/g, '');
-    const numH2s = parseFloat(rawH2s);
-    const dangerH2s = parseFloat(m.h2sLimitDanger || 20);
-    const lowH2s = parseFloat(m.h2sLimitLow || 10);
+    // H2S (>= dangerH2s Danger)
+    const rawH2s = String(m.live_h2s ?? m.liveH2s ?? '').replace(/[^\d.-]/g, '');
+    const numH2s = rawH2s === '' ? NaN : parseFloat(rawH2s);
+    const dangerH2s = pickNumLimit(m.h2sLimitDanger, m.h2s_limit_danger, 20);
     if (!isNaN(numH2s)) {
       if (numH2s >= dangerH2s) {
         liveAlerts.push({
@@ -345,11 +346,11 @@ export const getConsolidatedAlerts = ({
       }
     }
 
-    // Smoke (Elevated Warning >= smokeLimitLow 100 PPM, Danger >= smokeLimitDanger 300 PPM)
+    // Smoke (Elevated Warning >= lowSmoke, Danger >= dangerSmoke)
     const rawSmoke = String(m.live_smoke ?? m.liveSmoke ?? '').replace(/[^\d.-]/g, '');
-    const numSmoke = parseFloat(rawSmoke);
-    const dangerSmoke = parseFloat(m.smokeLimitDanger || m.smoke_limit_danger || 300);
-    const lowSmoke = parseFloat(m.smokeLimitLow || m.smoke_limit_low || 100);
+    const numSmoke = rawSmoke === '' ? NaN : parseFloat(rawSmoke);
+    const dangerSmoke = pickNumLimit(m.smokeLimitDanger, m.smoke_limit_danger, 300);
+    const lowSmoke = pickNumLimit(m.smokeLimitLow, m.smoke_limit_low, 100);
     if (!isNaN(numSmoke)) {
       if (numSmoke >= dangerSmoke) {
         liveAlerts.push({
@@ -392,11 +393,11 @@ export const getConsolidatedAlerts = ({
       }
     }
 
-    // Humidity (<= 35% Low, >= 76% Danger)
-    const rawH = String(m.live_humidity || m.liveHumidity || '').replace(/[^\d.-]/g, '');
-    const numH = parseFloat(rawH);
-    const dangerH = parseFloat(m.humidityLimitDanger || 76);
-    const lowH = parseFloat(m.humidityLimitLow || 35);
+    // Humidity (<= lowH Low, >= dangerH Danger)
+    const rawH = String(m.live_humidity ?? m.liveHumidity ?? '').replace(/[^\d.-]/g, '');
+    const numH = rawH === '' ? NaN : parseFloat(rawH);
+    const dangerH = pickNumLimit(m.humidityLimitDanger, m.humidity_limit_danger, 76);
+    const lowH = pickNumLimit(m.humidityLimitLow, m.humidity_limit_low, 35);
     if (!isNaN(numH)) {
       if (numH >= dangerH) {
         liveAlerts.push({
@@ -417,7 +418,7 @@ export const getConsolidatedAlerts = ({
           rawDate: toLocalYmd(now),
           rawTime: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true }).toUpperCase()
         });
-      } else if (numH > 0 && numH <= lowH) {
+      } else if (numH <= lowH) {
         liveAlerts.push({
           id: `live-humidity-low-${mId}`,
           machineId: mId,
@@ -455,39 +456,25 @@ export const getConsolidatedAlerts = ({
   // 3. Final scope filtering (e.g. for RO User)
   let finalAlerts = mappedAlerts;
   if (isRoUser) {
+    const userRoId = String(user?.roId ?? user?.ro_id ?? '').trim();
     const userContact = String(user?.mobile || user?.username || '').trim();
     let myRo = null;
 
-    if (user?.roId) {
-      myRo = ros.find(r => String(r.id) === String(user.roId) || String(r.db_id) === String(user.roId));
+    if (userRoId) {
+      myRo = ros.find(r => String(r.id) === userRoId || String(r.db_id) === userRoId) || null;
     }
     if (!myRo && userContact) {
       myRo = ros.find(r => 
         String(r.contact || '').trim() === userContact ||
         String(r.credentials?.username || '').trim() === userContact
-      );
-    }
-    if (!myRo && user?.name) {
-      const cleanName = String(user.name).replace(/\(.*?\)/g, '').trim().toLowerCase();
-      myRo = ros.find(r => 
-        String(r.name || '').trim().toLowerCase() === cleanName ||
-        cleanName.includes(String(r.name || '').trim().toLowerCase())
-      );
-    }
-    if (!myRo) {
-      const abcRo = ros.find(r => r.name?.toLowerCase() === 'abc' || String(r.id) === '4');
-      myRo = abcRo || ros[0] || null;
+      ) || null;
     }
 
-    if (myRo) {
-      const myRoId = String(myRo.id || myRo.db_id || '');
-      const myRoName = String(myRo.name || '').trim().toLowerCase();
+    if (myRo || userRoId) {
+      const myRoId = String(myRo?.id || myRo?.db_id || userRoId || '');
+      const myRoName = String(myRo?.name || '').trim().toLowerCase();
 
-      const roMachines = machines.filter(m => {
-        const mRoId = String(m.ro_id || m.roId || '');
-        const mRoName = String(m.roName || m.ro_name || '').trim().toLowerCase();
-        return (myRoId && mRoId === myRoId) || (myRoName && mRoName === myRoName);
-      });
+      const roMachines = activeMachinesForUser;
       const validMacNames = new Set(roMachines.map(m => String(m.name || m.id || '').trim().toLowerCase()));
       const validMacIds = new Set(roMachines.map(m => String(m.db_id || m.id || '').trim().toLowerCase()));
 
@@ -502,6 +489,8 @@ export const getConsolidatedAlerts = ({
 
         return matchesRoId || matchesRoName || matchesMachine;
       });
+    } else {
+      finalAlerts = [];
     }
   }
 

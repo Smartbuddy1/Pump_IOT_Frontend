@@ -40,34 +40,45 @@ const Layout = () => {
     setTheme(theme === 'light' ? 'dark' : 'light');
   };
 
-  const handleLogout = () => {
-    logout();
+  const handleLogout = async () => {
+    await logout();
     navigate('/login');
   };
 
   const getUserDisplayName = (usr) => {
-    if (!usr) return 'Super Admin';
-    const roleLower = String(usr.role || '').toLowerCase();
-    if (roleLower.includes('super')) {
-      return 'Super Admin';
-    } else if (roleLower.includes('omc')) {
-      return 'OMC Admin';
-    } else if (roleLower.includes('ro') || roleLower.includes('manager')) {
-      return 'RO Manager';
-    }
-    return usr.role || 'Super Admin';
+    if (!usr) return 'User';
+    if (usr.role === 'Super Admin') return 'Super Admin';
+    if (usr.role === 'OMC Admin') return 'OMC Admin';
+    if (usr.role === 'RO Manager') return 'RO Manager';
+    if (usr.role === 'Operator') return 'Operator';
+    return usr.role || 'User';
   };
 
   const getUserPhone = (usr) => {
-    if (!usr) return '9284188705';
+    if (!usr) return '—';
     if (usr.mobile && String(usr.mobile).trim()) return String(usr.mobile).trim();
-    if (usr.username && String(usr.username).trim() && !isNaN(Number(String(usr.username).trim()))) {
-      return String(usr.username).trim();
-    }
-    const roleLower = String(usr.role || '').toLowerCase();
-    if (roleLower.includes('omc')) return '8010209984';
-    if (roleLower.includes('ro') || roleLower.includes('manager')) return '8010209983';
-    return '9284188705';
+    if (usr.username && String(usr.username).trim()) return String(usr.username).trim();
+    return '—';
+  };
+
+  const isPathMatch = (pathname, base) => pathname === base || pathname.startsWith(`${base}/`);
+
+  const resolvePageTitle = (pathname) => {
+    if (isPathMatch(pathname, '/omc-dashboard')) return 'OMC Dashboard';
+    if (isPathMatch(pathname, '/create-omc') || isPathMatch(pathname, '/omc')) return 'Create OMC';
+    if (isPathMatch(pathname, '/create-ro') || isPathMatch(pathname, '/ro')) return 'Create RO';
+    if (isPathMatch(pathname, '/machines') || isPathMatch(pathname, '/machine')) return 'Machines';
+    if (isPathMatch(pathname, '/feedback-logs') || isPathMatch(pathname, '/feedbacks')) return 'Feedbacks';
+    if (isPathMatch(pathname, '/machine-scan') || isPathMatch(pathname, '/scan')) return 'Scan';
+    const matched = navigation.find(n => isPathMatch(pathname, n.href));
+    return matched?.name || 'Dashboard';
+  };
+
+  const resolveLogoUrl = (logo) => {
+    if (!logo) return '';
+    if (/^(https?:\/\/|\/|data:)/i.test(logo)) return logo;
+    const base = import.meta.env.VITE_SERVER_URL || '';
+    return base ? `${base.replace(/\/$/, '')}/${logo.replace(/^\//, '')}` : logo;
   };
 
   const navigation = [
@@ -146,24 +157,24 @@ const Layout = () => {
           <nav>
             {navigation
               .filter(item => {
+                const isSuper = user?.role === 'Super Admin';
                 const isOmc = user?.role === 'OMC Admin';
-                const isIocl = user?.role === 'RO Manager';
+                const isRoManager = user?.role === 'RO Manager';
 
-                // Generate Manual is shown ONLY in Super Admin sidebar
-                if (item.href === '/generate-manual') return user?.role === 'Super Admin';
-                // Scan page is shown ONLY as the last sidebar item for RO Manager
-                if (item.href === '/scan') return isIocl;
-                
-                if (isOmc || isIocl) {
-                  // Common hidden for both
-                  if (item.name === 'Create OMC') return false;
-                  // Specifically hidden for IOCL
-                  if (isIocl && item.name === 'Create RO') return false;
-                }
+                if (item.href === '/generate-manual') return isSuper;
+                if (item.href === '/scan') return isRoManager;
+                if (item.name === 'Create OMC') return isSuper;
+                if (item.name === 'Create RO') return isSuper || isOmc;
                 return true;
               })
               .map((item) => {
-              const isActive = location.pathname.startsWith(item.href);
+              const isActive =
+                isPathMatch(location.pathname, item.href) ||
+                (item.href === '/omc' && isPathMatch(location.pathname, '/create-omc')) ||
+                (item.href === '/ro' && isPathMatch(location.pathname, '/create-ro')) ||
+                (item.href === '/machine' && isPathMatch(location.pathname, '/machines')) ||
+                (item.href === '/feedbacks' && isPathMatch(location.pathname, '/feedback-logs')) ||
+                (item.href === '/scan' && isPathMatch(location.pathname, '/machine-scan'));
               const Icon = item.icon;
               
               return (
@@ -184,16 +195,16 @@ const Layout = () => {
           <div className="user-info">
             <div className="user-avatar" style={{ overflow: 'hidden', padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
               {user?.logo ? (
-                <img src={user?.logo?.startsWith('http') ? user.logo : `${import.meta.env.VITE_SERVER_URL}${user.logo}`} alt="logo" style={{ width: '100%', height: '100%', objectFit: 'cover', backgroundColor: 'white' }} />
+                <img src={resolveLogoUrl(user.logo)} alt="logo" style={{ width: '100%', height: '100%', objectFit: 'cover', backgroundColor: 'white' }} />
               ) : (
-                String(getUserPhone(user) || '9').charAt(0)
+                String(getUserPhone(user) || 'U').charAt(0)
               )}
             </div>
             <div className="user-details">
               <p className="user-name">
                 {String(getUserPhone(user))}
               </p>
-              <p className="user-role">{String(getUserDisplayName(user) || user?.role || 'Super Admin')}</p>
+              <p className="user-role">{String(getUserDisplayName(user) || user?.role || 'User')}</p>
             </div>
           </div>
           <button onClick={handleLogout} className="logout-btn" title="Logout">
@@ -215,7 +226,7 @@ const Layout = () => {
               <Menu size={24} />
             </button>
             <h1 className="page-title" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {navigation.find(n => location.pathname.startsWith(n.href))?.name || 'Dashboard'}
+              {resolvePageTitle(location.pathname)}
             </h1>
           </div>
           
@@ -246,7 +257,7 @@ const Layout = () => {
               onClick={() => setIsProfileOpen(!isProfileOpen)}
             >
               <span className="user-header-name" style={{ fontWeight: '700', color: 'var(--text-primary)', fontSize: '0.95rem' }}>
-                {String(getUserDisplayName(user) || 'Super Admin')}
+                {String(getUserDisplayName(user) || 'User')}
               </span>
               <div style={{ 
                 width: '36px', height: '36px', borderRadius: '50%', 
@@ -255,7 +266,7 @@ const Layout = () => {
                 flexShrink: 0
               }}>
                 {user?.logo ? (
-                  <img src={user?.logo?.startsWith('http') ? user.logo : `${import.meta.env.VITE_SERVER_URL}${user.logo}`} alt="logo" style={{ width: '100%', height: '100%', objectFit: 'cover', backgroundColor: 'white' }} />
+                  <img src={resolveLogoUrl(user.logo)} alt="logo" style={{ width: '100%', height: '100%', objectFit: 'cover', backgroundColor: 'white' }} />
                 ) : (
                   <User size={22} color="var(--slate-600)" />
                 )}
@@ -277,16 +288,16 @@ const Layout = () => {
                       border: '3px solid rgba(255,255,255,0.4)', overflow: 'hidden'
                     }}>
                       {user?.logo ? (
-                        <img src={user?.logo?.startsWith('http') ? user.logo : `${import.meta.env.VITE_SERVER_URL}${user.logo}`} alt="logo" style={{ width: '100%', height: '100%', objectFit: 'cover', backgroundColor: 'white' }} />
+                        <img src={resolveLogoUrl(user.logo)} alt="logo" style={{ width: '100%', height: '100%', objectFit: 'cover', backgroundColor: 'white' }} />
                       ) : (
                         <User size={40} color="#475569" />
                       )}
                     </div>
                     <h3 style={{ color: 'white', fontSize: '1.1rem', fontWeight: 'bold', textAlign: 'center', marginBottom: '0.5rem', letterSpacing: '0.5px' }}>
-                      {String(getUserDisplayName(user) || 'Super Admin').toUpperCase()}
+                      {String(getUserDisplayName(user) || 'User').toUpperCase()}
                     </h3>
                     <span style={{ backgroundColor: 'rgba(255,255,255,0.3)', color: 'white', padding: '0.2rem 1rem', borderRadius: '20px', fontSize: '0.75rem', fontWeight: 'bold' }}>
-                      {String(user?.role || 'Super Admin').toUpperCase()}
+                      {String(user?.role || 'User').toUpperCase()}
                     </span>
                   </div>
 
@@ -300,7 +311,7 @@ const Layout = () => {
                       </div>
                       <div>
                         <p style={{ color: 'white', fontWeight: 'bold', fontSize: '1rem', marginBottom: '0.1rem' }}>
-                          {String(user?.mobile || user?.username || (user?.role === 'OMC Admin' ? '8767955438' : user?.role === 'RO Manager' ? '8010209983' : '9284188705'))}
+                          {getUserPhone(user)}
                         </p>
                         <p style={{ color: '#94a3b8', fontSize: '0.8rem' }}>User ID / Mobile</p>
                       </div>

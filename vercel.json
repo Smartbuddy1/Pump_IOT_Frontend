@@ -1,16 +1,24 @@
 {
   "rewrites": [
     {
-      "source": "/api/:match*",
-      "destination": "http://back.theaaryatechnologies.com/api/:match*"
+      "source": "/p2t-backend/socket.io/:path*",
+      "destination": "https://aaryainnovtech.com/p2t-backend/socket.io/:path*"
     },
     {
-      "source": "/uploads/:match*",
-      "destination": "http://back.theaaryatechnologies.com/uploads/:match*"
+      "source": "/p2t-backend/api/:path*",
+      "destination": "https://aaryainnovtech.com/p2t-backend/api/:path*"
+    },
+    {
+      "source": "/p2t-backend/uploads/:path*",
+      "destination": "https://aaryainnovtech.com/p2t-backend/uploads/:path*"
     },
     {
       "source": "/s3-proxy/:match*",
       "destination": "https://smartbuddyiot.s3.ap-south-1.amazonaws.com/:match*"
+    },
+    {
+      "source": "/p2t/(.*)",
+      "destination": "/index.html"
     },
     {
       "source": "/(.*)",
