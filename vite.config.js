@@ -71,7 +71,7 @@ const attachProxySafety = (proxy, { spoofOrigin = true } = {}) => {
   proxy.on('econnreset', handleProxyReset);
   proxy.on('proxyReq', (proxyReq, req, res) => {
     if (spoofOrigin) {
-      proxyReq.setHeader('origin', 'http://13.232.110.133');
+      proxyReq.setHeader('origin', 'http://65.0.233.23');
     }
     guardEmitter(proxyReq);
     guardEmitter(req);
@@ -82,7 +82,7 @@ const attachProxySafety = (proxy, { spoofOrigin = true } = {}) => {
   });
   proxy.on('proxyReqWs', (proxyReq, req, socket) => {
     if (spoofOrigin) {
-      proxyReq.setHeader('origin', 'http://13.232.110.133');
+      proxyReq.setHeader('origin', 'http://65.0.233.23');
     }
     guardEmitter(proxyReq);
     guardEmitter(req);
