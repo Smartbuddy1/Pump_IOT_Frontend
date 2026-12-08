@@ -197,7 +197,7 @@ const Analysis = () => {
   const userOmcId = user?.omcId || user?.omc_id;
   const [filterType, setFilterType] = useState('Financial Year');
   const [financialYear, setFinancialYear] = useState('Current FY (2026-27)');
-  const [selectedTimeframe, setSelectedTimeframe] = useState('2D');
+  const [selectedTimeframe, setSelectedTimeframe] = useState('Today');
   const [omcs, setOmcs] = useState([]);
   const [ros, setRos] = useState([]);
   const [machines, setMachines] = useState([]);
@@ -207,14 +207,14 @@ const Analysis = () => {
   const [filterApplied, setFilterApplied] = useState(true);
   const [fullscreenGraph, setFullscreenGraph] = useState(null); // 'temp' | 'humidity' | 'odour' | 'smoke' | 'water' | 'usage' | null
   
-  // Independent timeframe per graph card: '2D' (default: full continuous stream with timeline scroller)
+  // Independent timeframe per graph card
   const [chartTimeframes, setChartTimeframes] = useState({
-    temp: '2D',
-    humidity: '2D',
-    odour: '2D',
-    smoke: '2D',
-    water: '2D',
-    usage: '2D'
+    temp: 'Today',
+    humidity: 'Today',
+    odour: 'Today',
+    smoke: 'Today',
+    water: 'Today',
+    usage: 'Today'
   });
 
   // Dynamic default dates (last 7 days in local time)
@@ -249,12 +249,13 @@ const Analysis = () => {
   }, [ros, isOmcAdmin, isRoUser, selectedClient]);
 
   const currentRo = useMemo(() => {
-    if (user?.roId) {
-      const match = omcRos.find(r => String(r.id) === String(user.roId) || String(r.db_id) === String(user.roId));
+    const userRoId = user?.roId ?? user?.ro_id;
+    if (userRoId !== undefined && userRoId !== null && String(userRoId).trim() !== '') {
+      const match = omcRos.find(r => String(r.id) === String(userRoId) || String(r.db_id) === String(userRoId));
       if (match) return match;
-      const directMatch = ros.find(r => String(r.id) === String(user.roId) || String(r.db_id) === String(user.roId));
+      const directMatch = ros.find(r => String(r.id) === String(userRoId) || String(r.db_id) === String(userRoId));
       if (directMatch) return directMatch;
-      return { id: user.roId, name: user.name || 'Retail Outlet' };
+      return { id: userRoId, name: user.name || 'Retail Outlet' };
     }
     return omcRos[0] || (ros.length > 0 ? ros[0] : null);
   }, [user, omcRos, ros]);
@@ -262,12 +263,12 @@ const Analysis = () => {
 
   useEffect(() => {
     if (isRoUser) {
-      const targetId = user?.roId || currentRo?.id;
-      if (targetId) {
+      const targetId = user?.roId ?? user?.ro_id ?? currentRo?.id;
+      if (targetId !== undefined && targetId !== null && String(targetId).trim() !== '') {
         setSelectedRo(String(targetId));
       }
     }
-  }, [isRoUser, user?.roId, currentRo?.id]);
+  }, [isRoUser, user?.roId, user?.ro_id, currentRo?.id]);
 
   useEffect(() => {
     if ((isOmcAdmin || isRoUser) && assignedOmc?.id && (selectedClient === 'All' || !selectedClient)) {
@@ -407,11 +408,11 @@ const Analysis = () => {
   const [usageData, setUsageData] = useState([]);
 
   // Fallback telemetry history generator
-  const fetchAnalytics = async (customMachine, customFrom, customTo, mList = machines, customRo = selectedRo) => {
+  const fetchAnalytics = async (customMachine, customFrom, customTo, mList = machines, customRo = selectedRo, customClient = selectedClient) => {
     try {
       const params = {};
-      if (selectedClient && selectedClient !== 'All') {
-        params.omcId = selectedClient;
+      if (customClient && customClient !== 'All') {
+        params.omcId = customClient;
       }
       if (customRo && customRo !== 'All') {
         params.roId = customRo;
@@ -454,8 +455,8 @@ const Analysis = () => {
 
       const [res, readingsRes, footfallRes, footfallReportRes] = await Promise.all([
         api.get('/analytics/history', { params: reportParams }),
-        readPages('/analytics/readings', { ...params, days: 2 }),
-        readPages('/analytics/footfall-readings', { ...params, days: 2 }),
+        readPages('/analytics/readings', { ...params, days: 3 }),
+        readPages('/analytics/footfall-readings', { ...params, days: 3 }),
         api.get('/analytics/footfall-reports', { params: reportParams }),
       ]);
 
@@ -556,6 +557,16 @@ const Analysis = () => {
     }
   };
 
+  const lastFetchedParamsRef = useRef({
+    machine: 'All',
+    from: '',
+    to: '',
+    ro: 'All',
+    omc: 'All',
+    fy: 'Current FY (2026-27)',
+    filterType: 'Financial Year'
+  });
+
   useEffect(() => {
     const fetchDropdownData = async () => {
       try {
@@ -574,18 +585,21 @@ const Analysis = () => {
         let loadedMachines = machineRes.data?.data || (Array.isArray(machineRes.data) ? machineRes.data : []);
         if (!Array.isArray(loadedMachines)) loadedMachines = [];
 
+        let initialClient = 'All';
+        let initialRo = 'All';
+
         if (isOmcAdmin) {
-          const userOmcId = user?.omcId || user?.omc_id;
+          const userOmcId = user?.omcId ?? user?.omc_id;
           const userContact = String(user?.mobile || user?.username || '').trim();
           const myOmc = loadedOMCs.find(o =>
-            (userOmcId && (String(o.id) === String(userOmcId) || String(o.db_id) === String(userOmcId))) ||
+            (userOmcId != null && (String(o.id) === String(userOmcId) || String(o.db_id) === String(userOmcId))) ||
             (userContact && (String(o.contact || '').trim() === userContact || String(o.credentials?.username || '').trim() === userContact))
           ) || null;
 
-          const myOmcId = String(myOmc?.id || userOmcId || '');
+          const myOmcId = String(myOmc?.id ?? userOmcId ?? '');
           loadedOMCs = myOmc ? [myOmc] : [];
 
-          let myROs = loadedROs.filter(ro => ro && (String(ro.omc_id || ro.omcId) === myOmcId));
+          let myROs = loadedROs.filter(ro => ro && (String(ro.omc_id ?? ro.omcId) === myOmcId));
           loadedROs = myROs;
 
           const validRoIds = new Set(loadedROs.map(r => String(r.id)));
@@ -596,20 +610,38 @@ const Analysis = () => {
 
           let myMachines = loadedMachines.filter(m => {
             if (!m) return false;
-            const mRo = String(m.ro_id || m.roId || '');
+            const mRo = String(m.ro_id ?? m.roId ?? '');
             const mRoName = String(m.roName || m.ro_name || '').toLowerCase();
             return validRoIds.has(mRo) || validRoIds.has(mRoName);
           });
 
           loadedMachines = myMachines;
-          if (myOmcId) setSelectedClient(myOmcId);
-        } else if (isRoUser) {
-          const userRoId = user?.roId || user?.ro_id;
-          if (userRoId) {
-            loadedROs = loadedROs.filter(ro => String(ro.id) === String(userRoId) || String(ro.db_id) === String(userRoId));
+          if (myOmcId) {
+            initialClient = myOmcId;
+            setSelectedClient(myOmcId);
           }
-          const roIds = loadedROs.map(r => String(r.id));
-          loadedMachines = loadedMachines.filter(m => roIds.includes(String(m.ro_id || m.roId)));
+        } else if (isRoUser) {
+          const userRoId = user?.roId ?? user?.ro_id;
+          if (userRoId != null && String(userRoId).trim() !== '') {
+            loadedROs = loadedROs.filter(ro => String(ro.id) === String(userRoId) || String(ro.db_id) === String(userRoId));
+            initialRo = String(loadedROs[0]?.id ?? userRoId);
+            setSelectedRo(initialRo);
+          }
+          const validRoKeys = new Set();
+          loadedROs.forEach(r => {
+            if (r.id != null) validRoKeys.add(String(r.id));
+            if (r.db_id != null) validRoKeys.add(String(r.db_id));
+          });
+          if (userRoId != null && String(userRoId).trim() !== '') {
+            validRoKeys.add(String(userRoId));
+          }
+          loadedMachines = loadedMachines.filter(m => validRoKeys.has(String(m.ro_id ?? m.roId ?? '')));
+
+          const roParentOmcId = loadedROs[0]?.omc_id ?? loadedROs[0]?.omcId ?? user?.omcId ?? user?.omc_id;
+          if (roParentOmcId != null && String(roParentOmcId).trim() !== '') {
+            initialClient = String(roParentOmcId);
+            setSelectedClient(initialClient);
+          }
         }
 
         loadedMachines = loadedMachines.map(m => {
@@ -658,7 +690,15 @@ const Analysis = () => {
         setMachines(loadedMachines);
 
         // Auto-fetch analytics on page load - graphs display immediately
-        await fetchAnalytics('All', '', '', loadedMachines, 'All');
+        await fetchAnalytics('All', '', '', loadedMachines, initialRo, initialClient);
+        lastFetchedParamsRef.current = {
+          ...lastFetchedParamsRef.current,
+          machine: 'All',
+          from: '',
+          to: '',
+          ro: initialRo,
+          omc: initialClient
+        };
         setFilterApplied(true);
       } catch (error) {
         console.error('Error fetching dropdown data:', error);
@@ -667,16 +707,6 @@ const Analysis = () => {
 
     fetchDropdownData();
   }, [user]);
-
-  const lastFetchedParamsRef = useRef({
-    machine: 'All',
-    from: '',
-    to: '',
-    ro: 'All',
-    omc: 'All',
-    fy: 'Current FY (2026-27)',
-    filterType: 'Financial Year'
-  });
 
   const [isApplying, setIsApplying] = useState(false);
   const handleApplyFilter = async () => {
@@ -716,7 +746,7 @@ const Analysis = () => {
     // Only make network requests to cloud DB if server-side filters (dates, machine, RO, FY) actually changed
     if (hasServerFilterChanged) {
       try {
-        await fetchAnalytics(selectedMachine, fDate, tDate, machines, selectedRo);
+        await fetchAnalytics(selectedMachine, fDate, tDate, machines, selectedRo, selectedClient);
         lastFetchedParamsRef.current = currentParams;
       } catch (err) {
         console.error('Failed to fetch filtered analytics:', err);
@@ -730,12 +760,12 @@ const Analysis = () => {
   const filteredMachinesForDropdown = useMemo(() => {
     return machines.filter(m => {
       if (isRoUser) {
-        const myRoId = String(user?.roId || user?.ro_id || currentRo?.id || '');
+        const myRoId = String(user?.roId ?? user?.ro_id ?? currentRo?.id ?? '');
         if (!myRoId || myRoId === 'All') return false;
-        return String(m.ro_id || m.roId) === myRoId;
+        return String(m.ro_id ?? m.roId ?? '') === myRoId || String(m.ro_id ?? m.roId ?? '') === String(currentRo?.db_id ?? '');
       }
       if (selectedRo !== 'All') {
-        return String(m.ro_id || m.roId) === String(selectedRo);
+        return String(m.ro_id ?? m.roId ?? '') === String(selectedRo);
       }
       if (isOmcAdmin) {
         return true;
@@ -743,13 +773,29 @@ const Analysis = () => {
       const clientFilter = selectedClient;
       if (clientFilter !== 'All') {
         const roIdsForOmc = ros
-          .filter(ro => String(ro.omc_id || ro.omcId) === String(clientFilter))
+          .filter(ro => String(ro.omc_id ?? ro.omcId ?? '') === String(clientFilter))
           .map(ro => String(ro.id));
-        return roIdsForOmc.includes(String(m.ro_id || m.roId));
+        return roIdsForOmc.includes(String(m.ro_id ?? m.roId ?? ''));
       }
       return true;
     });
-  }, [machines, selectedRo, isOmcAdmin, isRoUser, selectedClient, ros, user?.roId, user?.ro_id, currentRo?.id]);
+  }, [machines, selectedRo, isOmcAdmin, isRoUser, selectedClient, ros, user?.roId, user?.ro_id, currentRo?.id, currentRo?.db_id]);
+
+  useEffect(() => {
+    if (!isOmcAdmin && !isRoUser && selectedRo !== 'All' && omcRos.length > 0) {
+      const validRo = omcRos.some(r => String(r.id) === String(selectedRo) || String(r.db_id) === String(selectedRo));
+      if (!validRo) setSelectedRo('All');
+    }
+  }, [isOmcAdmin, isRoUser, selectedRo, omcRos]);
+
+  useEffect(() => {
+    if (selectedMachine !== 'All' && machines.length > 0) {
+      const stillValid = filteredMachinesForDropdown.some(
+        m => String(m.name) === String(selectedMachine) || String(m.id) === String(selectedMachine) || String(m.db_id) === String(selectedMachine)
+      );
+      if (!stillValid) setSelectedMachine('All');
+    }
+  }, [selectedMachine, filteredMachinesForDropdown, machines.length]);
 
   const isMachineInactive = useCallback((m) => {
     if (!m) return false;
@@ -869,7 +915,7 @@ const Analysis = () => {
   const getTimeframeSubtitle = (timeframe, metricLabel) => {
     if (timeframe === '1H') return `Last 1 Hour (${metricLabel})`;
     if (timeframe === 'Today') return `Today's Telemetry Stream (${metricLabel})`;
-    if (timeframe === 'Yesterday') return `Yesterday's Telemetry (from 2:15 PM) (${metricLabel})`;
+    if (timeframe === 'Yesterday') return `Yesterday's Telemetry (${metricLabel})`;
     if (timeframe === '2D') return `2-Day Full Telemetry Timeline (${metricLabel})`;
     if (timeframe === 'Weekly') return `Last 7 Days Trend (${metricLabel})`;
     if (timeframe === 'Monthly') return `Monthly Aggregates (${metricLabel})`;
@@ -927,24 +973,25 @@ const Analysis = () => {
         if (row.dateYmd) historyByYmd[String(row.dateYmd).slice(0, 10)] = cleanV;
       });
 
-      const rawYestTotal = Number(historyByYmd[yesterdayYmd] ?? historyLookup[yesterdayStrShort] ?? 0);
-      const rawTodayTotal = Number(historyByYmd[todayYmd] ?? historyLookup[todayStrShort] ?? 0);
+    const hasAnyDateYmd = Object.keys(historyByYmd).length > 0;
+      const rawYestTotal = Number(hasAnyDateYmd ? (historyByYmd[yesterdayYmd] ?? 0) : (historyLookup[yesterdayStrShort] ?? 0));
+      const rawTodayTotal = Number(hasAnyDateYmd ? (historyByYmd[todayYmd] ?? 0) : (historyLookup[todayStrShort] ?? 0));
 
       const yestEvents = (relevantFootfalls || []).filter(f => {
         const d = new Date(f.timestamp);
-        return isSameCalendarDay(d, yestDate);
+        return !isNaN(d.getTime()) && fmtYmd(d) === yesterdayYmd;
       });
       const todayEvents = (relevantFootfalls || []).filter(f => {
         const d = new Date(f.timestamp);
-        return isSameCalendarDay(d, todayDate);
+        return !isNaN(d.getTime()) && fmtYmd(d) === todayYmd;
       });
 
       const totalYestVisits = Math.max(rawYestTotal, yestEvents.length);
-      const totalTodayVisits = Math.max(rawTodayTotal, todayEvents.length);
+      const totalTodayVisits = allTargetsInactive ? 0 : Math.max(rawTodayTotal, todayEvents.length);
 
       // 1. Hourly View (Last 1 Hour: 12 intervals of 5 minutes)
       if (timeframe === '1H') {
-        if (allTargetsInactive || (relevantFootfalls.length === 0 && totalTodayVisits === 0)) {
+        if (allTargetsInactive || relevantFootfalls.length === 0) {
           return [];
         }
         const points = [];
@@ -955,31 +1002,26 @@ const Analysis = () => {
           const timeLabel = endWindow.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true });
           const usersInWindow = (relevantFootfalls || []).filter(f => {
             const d = new Date(f.timestamp);
-            return !isNaN(d.getTime()) && d >= startWindow && d < endWindow;
+            return !isNaN(d.getTime()) && d >= startWindow && d <= endWindow;
           }).length;
           points.push({ date: timeLabel, time: timeLabel, value: usersInWindow, users: usersInWindow });
         }
-        return points;
+        return points.every(p => p.value === 0) ? [] : points;
       }
 
-      // 2. Today View (Hour by hour for today)
+      // 2. Today View (Hour by hour strictly for today)
       if (timeframe === 'Today') {
-        let eventsToUse = todayEvents;
-        let visitsToUse = totalTodayVisits;
-        if (allTargetsInactive) return [];
-
-        if (eventsToUse.length === 0 && visitsToUse === 0 && scopedHistory.length > 0) {
-          const latestHistoryRow = scopedHistory[scopedHistory.length - 1];
-          if (latestHistoryRow) {
-            visitsToUse = Number(latestHistoryRow.value ?? latestHistoryRow.total_visits ?? latestHistoryRow.users) || 0;
-          }
-        }
-        if (eventsToUse.length === 0 && visitsToUse === 0) {
+        const eventsToUse = todayEvents;
+        const visitsToUse = totalTodayVisits;
+        if (allTargetsInactive || (eventsToUse.length === 0 && visitsToUse === 0)) {
           return [];
         }
         const hourly = [];
         const curH = now.getHours();
-        for (let h = 6; h <= Math.max(curH, 20); h++) {
+        const eventHours = eventsToUse.map(f => new Date(f.timestamp).getHours()).filter(Number.isFinite);
+        const startH = eventHours.length > 0 ? Math.min(6, ...eventHours) : 6;
+        const endH = eventHours.length > 0 ? Math.max(curH, 20, ...eventHours) : Math.max(curH, 20);
+        for (let h = startH; h <= endH; h++) {
           const ampm = h >= 12 ? 'PM' : 'AM';
           const dh = h % 12 === 0 ? 12 : h % 12;
           const label = `${String(dh).padStart(2, '0')}:00 ${ampm}`;
@@ -1003,21 +1045,20 @@ const Analysis = () => {
         return hourly;
       }
 
-      // 3. Yesterday View (Hourly slots for yesterday)
+      // 3. Yesterday View (Hourly slots strictly for yesterday)
       if (timeframe === 'Yesterday') {
-        let eventsToUse = yestEvents;
-        let visitsToUse = totalYestVisits;
-        if (eventsToUse.length === 0 && visitsToUse === 0 && scopedHistory.length > 0) {
-          const targetRow = scopedHistory.length >= 2 ? scopedHistory[scopedHistory.length - 2] : scopedHistory[scopedHistory.length - 1];
-          if (targetRow) {
-            visitsToUse = Number(targetRow.value ?? targetRow.total_visits ?? targetRow.users) || 0;
-          }
-        }
+        const eventsToUse = yestEvents;
+        const visitsToUse = totalYestVisits;
         if (eventsToUse.length === 0 && visitsToUse === 0) {
           return [];
         }
+        const eventHours = eventsToUse.map(f => new Date(f.timestamp).getHours()).filter(Number.isFinite);
+        const minEvenH = eventHours.length > 0 ? Math.min(...eventHours.map(h => h - (h % 2))) : 8;
+        const maxEvenH = eventHours.length > 0 ? Math.max(...eventHours.map(h => h - (h % 2))) : 20;
+        const startH = Math.min(8, minEvenH);
+        const endH = Math.max(20, maxEvenH);
         const hourly = [];
-        for (let h = 8; h <= 20; h += 2) {
+        for (let h = startH; h <= endH; h += 2) {
           const ampm = h >= 12 ? 'PM' : 'AM';
           const dh = h % 12 === 0 ? 12 : h % 12;
           const label = `${yesterdayStrShort} ${String(dh).padStart(2, '0')}:00 ${ampm}`;
@@ -1110,7 +1151,7 @@ const Analysis = () => {
         return resultSpans.map(({ date, time, value, users }) => ({ date, time, value, users }));
       }
 
-      // 5. 30D View (Last 30 Days)
+      // 5. 30D View (Last 30 Days strictly)
       if (timeframe === '30D' || timeframe === 'Monthly') {
         if (scopedHistory.length === 0) return [];
         const days30 = [];
@@ -1118,17 +1159,10 @@ const Analysis = () => {
           const dt = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
           const ymd = fmtYmd(dt);
           const dateKey = fmtShort(dt);
-          const count = historyByYmd[ymd] ?? historyLookup[dateKey] ?? 0;
+          const count = historyByYmd[ymd] ?? 0;
           days30.push({ date: dateKey, dateYmd: ymd, value: count, users: count });
         }
-        if (days30.every(d => d.value === 0) && scopedHistory.length > 0) {
-          return scopedHistory.slice(-30).map(r => ({
-            date: r.date,
-            dateYmd: r.dateYmd,
-            value: Number(r.value ?? r.total_visits ?? r.users) || 0,
-            users: Number(r.value ?? r.total_visits ?? r.users) || 0
-          }));
-        }
+        if (days30.every(d => d.value === 0)) return [];
         return days30;
       }
 
@@ -1149,122 +1183,104 @@ const Analysis = () => {
         }));
       }
 
-      // Default: Last 7 Days Daily User Footfall (for 'Weekly' / 7D)
+      // Default: Last 7 Days Daily User Footfall strictly (for 'Weekly' / 7D)
       if (scopedHistory.length === 0) return [];
       const sevenDays = [];
       for (let i = 6; i >= (allTargetsInactive ? 1 : 0); i--) {
         const dt = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
         const ymd = fmtYmd(dt);
         const dateKey = fmtShort(dt);
-        const count = historyByYmd[ymd] ?? historyLookup[dateKey] ?? 0;
+        const count = historyByYmd[ymd] ?? 0;
         sevenDays.push({ date: dateKey, dateYmd: ymd, value: count, users: count });
       }
-      if (sevenDays.every(d => d.value === 0) && scopedHistory.length > 0) {
-        return scopedHistory.slice(-7).map(r => ({
-          date: r.date,
-          dateYmd: r.dateYmd,
-          value: Number(r.value ?? r.total_visits ?? r.users) || 0,
-          users: Number(r.value ?? r.total_visits ?? r.users) || 0
-        }));
-      }
+      if (sevenDays.every(d => d.value === 0)) return [];
       return sevenDays;
     }
 
-    // 1. Hourly View (Last 1 hour of live 30s packets)
+    // 1. Hourly View (Last 1 hour of live packets)
     if (timeframe === '1H') {
       if (allTargetsInactive || !Array.isArray(relevantReadings) || relevantReadings.length === 0) {
         return [];
       }
-      const recent = relevantReadings.slice(0, 120).reverse();
+      const oneHourAgo = now.getTime() - 60 * 60 * 1000;
+      const recent = relevantReadings
+        .filter(r => {
+          const d = new Date(r.timestamp);
+          return !isNaN(d.getTime()) && d.getTime() >= oneHourAgo && d.getTime() <= now.getTime();
+        })
+        .slice(0, 120)
+        .reverse();
+      if (recent.length === 0) return [];
       return recent.map(r => formatTelemetryPoint(r, metricType, 'time'));
     }
 
-    // 2. Today View (All readings belonging to today)
+    // 2. Today View (All readings strictly belonging to today)
     if (timeframe === 'Today') {
       if (allTargetsInactive || !Array.isArray(relevantReadings) || relevantReadings.length === 0) {
         return [];
       }
-      let todayItems = relevantReadings
+      const todayItems = relevantReadings
         .filter(r => {
           const d = new Date(r.timestamp);
-          return !isNaN(d.getTime()) && d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) === todayStr;
+          return !isNaN(d.getTime()) && fmtYmd(d) === todayYmd;
         })
         .reverse();
-      if (todayItems.length === 0) {
-        const latestTimestamp = relevantReadings[0]?.timestamp;
-        if (latestTimestamp) {
-          const latestDayStr = new Date(latestTimestamp).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
-          todayItems = relevantReadings
-            .filter(r => {
-              const d = new Date(r.timestamp);
-              return !isNaN(d.getTime()) && d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) === latestDayStr;
-            })
-            .reverse();
-        }
-      }
       if (todayItems.length === 0) return [];
       const sampled = sampleData(todayItems, 250);
       return sampled.map(r => formatTelemetryPoint(r, metricType, 'time'));
     }
 
-    // 3. Yesterday View (All readings belonging to yesterday)
+    // 3. Yesterday View (All readings strictly belonging to yesterday)
     if (timeframe === 'Yesterday') {
       if (!Array.isArray(relevantReadings) || relevantReadings.length === 0) {
         return [];
       }
-      let yesterdayItems = relevantReadings
+      const yesterdayItems = relevantReadings
         .filter(r => {
           const d = new Date(r.timestamp);
-          return !isNaN(d.getTime()) && d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) === yesterdayStr;
+          return !isNaN(d.getTime()) && fmtYmd(d) === yesterdayYmd;
         })
         .reverse();
-      if (yesterdayItems.length === 0) {
-        const uniqueDates = [];
-        for (const r of relevantReadings) {
-          if (!r.timestamp) continue;
-          const dtStr = new Date(r.timestamp).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
-          if (!uniqueDates.includes(dtStr)) uniqueDates.push(dtStr);
-          if (uniqueDates.length >= 2) break;
-        }
-        const targetDate = uniqueDates[1] || uniqueDates[0];
-        if (targetDate) {
-          yesterdayItems = relevantReadings
-            .filter(r => {
-              const d = new Date(r.timestamp);
-              return !isNaN(d.getTime()) && d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) === targetDate;
-            })
-            .reverse();
-        }
-      }
       if (yesterdayItems.length === 0) return [];
       const sampled = sampleData(yesterdayItems, 250);
       return sampled.map(r => formatTelemetryPoint(r, metricType, 'full'));
     }
 
-    // 4. 2D / All View (Full continuous real telemetry timeline)
+    // 4. 2D / All View (Real telemetry timeline strictly within Yesterday + Today)
     if (timeframe === '2D') {
       if (!Array.isArray(relevantReadings) || relevantReadings.length === 0) {
         return [];
       }
-      const allItems = [...relevantReadings].reverse();
-      const sampled = sampleData(allItems, 300);
+      const twoDayItems = relevantReadings
+        .filter(r => {
+          const d = new Date(r.timestamp);
+          if (isNaN(d.getTime())) return false;
+          const ymd = fmtYmd(d);
+          if (ymd === yesterdayYmd) return true;
+          return !allTargetsInactive && ymd === todayYmd;
+        })
+        .reverse();
+      if (twoDayItems.length === 0) return [];
+      const sampled = sampleData(twoDayItems, 300);
       return sampled.map(r => formatTelemetryPoint(r, metricType, 'full'));
     }
 
-    // 5. Weekly View (Last 7 Days from real DB history, capped to today)
+    // 5. Weekly View (Last 7 Days strictly from real DB history, capped to today)
+    const hasAnySensorPoint = (items) => items.some(item => {
+      if (metricType === 'odour') {
+        return toNumOrNull(item.odour ?? item.value) !== null || toNumOrNull(item.nh3) !== null || toNumOrNull(item.h2s) !== null;
+      }
+      return toNumOrNull(item.value) !== null;
+    });
+
     if (timeframe === 'Weekly') {
       if (scopedHistory.length === 0) return [];
-      let slice = scopedHistory.some(r => r.dateYmd)
-        ? scopedHistory.filter(r => {
-            if (!r.dateYmd) return false;
-            const ymd = String(r.dateYmd).slice(0, 10);
-            return ymd >= past6Ymd && ymd <= todayYmd;
-          })
-        : scopedHistory.slice(-7);
-      if (slice.length === 0) {
-        slice = scopedHistory.slice(-7);
-      }
-      if (slice.length === 0) return [];
+      const slice = scopedHistory.filter(r => {
+        if (!r.dateYmd) return false;
+        const ymd = String(r.dateYmd).slice(0, 10);
+        return ymd >= past6Ymd && ymd <= todayYmd;
+      });
+      if (slice.length === 0 || !hasAnySensorPoint(slice)) return [];
       if (metricType === 'odour') {
         return slice.map((item) => {
           const val = toNumOrNull(item.odour ?? item.value);
@@ -1274,20 +1290,15 @@ const Analysis = () => {
       return slice;
     }
 
-    // 6. Monthly View (Last 30 Days from real DB history, capped to today)
+    // 6. Monthly View (Last 30 Days strictly from real DB history, capped to today)
     if (timeframe === 'Monthly') {
       if (scopedHistory.length === 0) return [];
-      let slice = scopedHistory.some(r => r.dateYmd)
-        ? scopedHistory.filter(r => {
-            if (!r.dateYmd) return false;
-            const ymd = String(r.dateYmd).slice(0, 10);
-            return ymd >= past29Ymd && ymd <= todayYmd;
-          })
-        : scopedHistory.slice(-30);
-      if (slice.length === 0) {
-        slice = scopedHistory.slice(-30);
-      }
-      if (slice.length === 0) return [];
+      const slice = scopedHistory.filter(r => {
+        if (!r.dateYmd) return false;
+        const ymd = String(r.dateYmd).slice(0, 10);
+        return ymd >= past29Ymd && ymd <= todayYmd;
+      });
+      if (slice.length === 0 || !hasAnySensorPoint(slice)) return [];
       if (metricType === 'odour') {
         return slice.map((item) => {
           const val = toNumOrNull(item.odour ?? item.value);
@@ -1371,6 +1382,8 @@ const Analysis = () => {
   const tempStats = useMemo(() => calcStats(displayedTempData, 'value'), [displayedTempData]);
   const humStats = useMemo(() => calcStats(displayedHumidityData, 'value'), [displayedHumidityData]);
   const odourStats = useMemo(() => calcStats(displayedOdourData, 'value'), [displayedOdourData]);
+  const nh3Stats = useMemo(() => calcStats(displayedOdourData, 'nh3'), [displayedOdourData]);
+  const h2sStats = useMemo(() => calcStats(displayedOdourData, 'h2s'), [displayedOdourData]);
   const smokeStats = useMemo(() => calcStats(displayedSmokeData, 'value'), [displayedSmokeData]);
   const waterStats = useMemo(() => calcStats(displayedWaterData, 'value'), [displayedWaterData]);
   const usageStats = useMemo(() => calcStats(displayedUsageData, 'value'), [displayedUsageData]);
@@ -1520,12 +1533,35 @@ const Analysis = () => {
         if (el) {
           try {
             const canvas = await html2canvas(el, {
-              scale: 2,
+              scale: 3,
               backgroundColor: '#ffffff',
               useCORS: true,
-              logging: false
+              logging: false,
+              onclone: (clonedDoc) => {
+                const root = clonedDoc.documentElement;
+                root.style.setProperty('--surface-bg', '#ffffff');
+                root.style.setProperty('--card-bg', '#f8fafc');
+                root.style.setProperty('--text-primary', '#0f172a');
+                root.style.setProperty('--text-secondary', '#475569');
+                root.style.setProperty('--border-color', '#cbd5e1');
+                root.style.setProperty('--border-light', '#e2e8f0');
+
+                const clonedCard = clonedDoc.getElementById(id);
+                if (clonedCard) {
+                  clonedCard.style.background = '#ffffff';
+                  clonedCard.style.boxShadow = 'none';
+                  clonedCard.style.border = '1px solid #cbd5e1';
+                  clonedCard.querySelectorAll('[data-pdf-hide="true"], .recharts-brush').forEach((node) => {
+                    node.style.display = 'none';
+                  });
+                }
+              }
             });
-            chartImages.push(canvas.toDataURL('image/png'));
+            chartImages.push({
+              src: canvas.toDataURL('image/png'),
+              width: canvas.width,
+              height: canvas.height
+            });
           } catch (e) {
             console.warn(`Could not capture chart ${id}:`, e);
           }
@@ -1533,7 +1569,7 @@ const Analysis = () => {
       }
 
       const activeMachineName = selectedMachine !== 'All'
-        ? (machines.find(m => String(m.id) === String(selectedMachine))?.name || selectedMachine)
+        ? (machines.find(m => m.name === selectedMachine || String(m.id) === String(selectedMachine))?.name || selectedMachine)
         : 'All Machines';
 
       const activeOmcName = (() => {
@@ -1554,6 +1590,20 @@ const Analysis = () => {
         return selectedClient !== 'All' ? selectedClient : 'All';
       })();
 
+      const intervalLabelMap = {
+        Yesterday: 'Yesterday Only',
+        Today: 'Today Only',
+        '1H': 'Last 1 Hour',
+        Weekly: 'Weekly (7D)',
+        Monthly: 'Monthly (30D)',
+        FY: 'Financial Year (FY)'
+      };
+      const periodBase = filterType === 'Financial Year' ? financialYear : `${fromDate || 'Start'} to ${toDate || 'End'}`;
+      const intervalValues = Object.values(chartTimeframes);
+      const unifiedInterval = intervalValues.every(v => v === intervalValues[0])
+        ? (intervalLabelMap[intervalValues[0]] || intervalValues[0])
+        : (intervalLabelMap[selectedTimeframe] || 'Custom');
+
       exportToPDF(
         'Telemetry Analytics & Trends Report',
         [],
@@ -1563,7 +1613,7 @@ const Analysis = () => {
           clientName: activeOmcName,
           roName: selectedRo !== 'All' ? (omcRos.find(r => String(r.id) === String(selectedRo))?.name || 'Selected RO') : 'All ROs',
           machineName: activeMachineName,
-          dateRange: filterType === 'Financial Year' ? financialYear : `${fromDate || 'Start'} to ${toDate || 'End'}`,
+          dateRange: `${periodBase} (${unifiedInterval})`,
           generatedBy: getGeneratedByLabel(user),
           chartImages
         }
@@ -1581,7 +1631,6 @@ const Analysis = () => {
       { key: '1H', label: '1H' },
       { key: 'Today', label: 'Today' },
       { key: 'Yesterday', label: 'Yesterday' },
-      { key: '2D', label: '2D (All)' },
       { key: 'Weekly', label: '7D' },
       { key: 'Monthly', label: '30D' },
       { key: 'FY', label: 'FY' }
@@ -1880,7 +1929,6 @@ const Analysis = () => {
               }}
               style={{ width: '100%', padding: '0.65rem 0.85rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--surface-bg)', color: 'var(--text-primary)', fontWeight: '600', fontSize: '0.88rem' }}
             >
-              <option value="2D">2-Day Stream (Scroller)</option>
               <option value="Yesterday">Yesterday Only</option>
               <option value="Today">Today Only</option>
               <option value="1H">Last 1 Hour (1H)</option>
@@ -1918,7 +1966,7 @@ const Analysis = () => {
           <div>
             <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', fontWeight: '600', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Active Device</div>
             <div style={{ fontSize: '1.15rem', fontWeight: '800', color: 'var(--text-primary)' }}>
-              {selectedMachine !== 'All' ? selectedMachine : (machines[0]?.name || 'No Machine')}
+              {selectedMachine !== 'All' ? selectedMachine : (filteredMachinesForDropdown[0]?.name || 'No Machine')}
             </div>
             <div style={{ fontSize: '0.7rem', color: '#10b981', fontWeight: '700', display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
               <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#10b981' }}></span> Live 30s Stream
@@ -2070,7 +2118,7 @@ const Analysis = () => {
               </div>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <div data-pdf-hide="true" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
               {renderTimeframePills('temp', '#10b981')}
               <button
                 onClick={(e) => { e.stopPropagation(); setFullscreenGraph('temp'); }}
@@ -2085,7 +2133,7 @@ const Analysis = () => {
           {/* Area Chart with Brush Scroller */}
           <div style={{ height: '245px', width: '100%' }}>
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={displayedTempData} margin={{ top: 15, right: 10, left: -20, bottom: 0 }}>
+              <AreaChart data={displayedTempData} margin={{ top: 18, right: 16, left: 4, bottom: 4 }}>
                 <defs>
                   <linearGradient id="tempGradient" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="5%" stopColor="#10b981" stopOpacity={0.35} />
@@ -2094,7 +2142,7 @@ const Analysis = () => {
                 </defs>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border-color)" opacity={0.5} />
                 <XAxis dataKey="date" axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: 'var(--text-secondary)' }} />
-                <YAxis domain={['dataMin - 2', 'dataMax + 2']} unit="°C" axisLine={false} tickLine={false} tick={{ fontSize: 10.5, fill: 'var(--text-secondary)' }} />
+                <YAxis width={54} domain={['dataMin - 2', 'dataMax + 2']} unit="°C" axisLine={false} tickLine={false} tick={{ fontSize: 10.5, fill: 'var(--text-secondary)' }} />
                 <RechartsTooltip content={<StockTooltip unit="°C" metricName="Temperature" benchmark={`Normal ${tempLowLimit}-${tempDangerLimit}°C`} />} />
                 
                 {/* Benchmark Lines */}
@@ -2189,7 +2237,7 @@ const Analysis = () => {
               </div>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <div data-pdf-hide="true" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
               {renderTimeframePills('humidity', '#0284c7')}
               <button
                 onClick={(e) => { e.stopPropagation(); setFullscreenGraph('humidity'); }}
@@ -2204,7 +2252,7 @@ const Analysis = () => {
           {/* Area Chart with Brush Scroller */}
           <div style={{ height: '245px', width: '100%' }}>
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={displayedHumidityData} margin={{ top: 15, right: 10, left: -20, bottom: 0 }}>
+              <AreaChart data={displayedHumidityData} margin={{ top: 18, right: 16, left: 4, bottom: 4 }}>
                 <defs>
                   <linearGradient id="humGradient" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="5%" stopColor="#0284c7" stopOpacity={0.35} />
@@ -2213,7 +2261,7 @@ const Analysis = () => {
                 </defs>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border-color)" opacity={0.5} />
                 <XAxis dataKey="date" axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: 'var(--text-secondary)' }} />
-                <YAxis domain={[0, 100]} unit="%" axisLine={false} tickLine={false} tick={{ fontSize: 10.5, fill: 'var(--text-secondary)' }} />
+                <YAxis width={46} domain={[0, 100]} unit="%" axisLine={false} tickLine={false} tick={{ fontSize: 10.5, fill: 'var(--text-secondary)' }} />
                 <RechartsTooltip content={<StockTooltip unit="%" metricName="Humidity" benchmark="Comfort 40-65%" />} />
                 
                 {/* Benchmark Lines */}
@@ -2285,29 +2333,29 @@ const Analysis = () => {
                     fontWeight: '700', 
                     padding: '0.15rem 0.55rem', 
                     borderRadius: '12px', 
-                    background: 'rgba(16, 185, 129, 0.12)',
-                    color: '#059669'
+                    background: odourStats.current == null ? 'rgba(107, 114, 128, 0.12)' : (odourStats.current >= odourDangerLimit ? 'rgba(239, 68, 68, 0.14)' : 'rgba(16, 185, 129, 0.12)'),
+                    color: odourStats.current == null ? 'var(--text-secondary)' : (odourStats.current >= odourDangerLimit ? '#dc2626' : '#059669')
                   }}>
-                    🟢 Monitored Air
+                    {odourStats.current == null ? 'No Data' : (odourStats.current >= odourDangerLimit ? '🔴 High Odour' : '🟢 Monitored Air')}
                   </span>
                 </div>
 
                 {/* 3 Gas Badges */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontSize: '0.75rem', marginTop: '0.35rem', flexWrap: 'wrap' }}>
                   <span style={{ padding: '0.1rem 0.45rem', borderRadius: '6px', background: 'rgba(16, 185, 129, 0.1)', color: '#059669', fontWeight: '700' }}>
-                    VOC: {baseLiveValues.odour == null ? '—' : `${baseLiveValues.odour} PPM`}
+                    VOC: {odourStats.current == null ? '—' : `${odourStats.current} PPM`}
                   </span>
                   <span style={{ padding: '0.1rem 0.45rem', borderRadius: '6px', background: 'rgba(2, 132, 199, 0.1)', color: '#0284c7', fontWeight: '700' }}>
-                    NH3: {baseLiveValues.nh3 == null ? '—' : `${baseLiveValues.nh3} PPM`}
+                    NH3: {nh3Stats.current == null ? '—' : `${nh3Stats.current} PPM`}
                   </span>
                   <span style={{ padding: '0.1rem 0.45rem', borderRadius: '6px', background: 'rgba(139, 92, 246, 0.1)', color: '#8b5cf6', fontWeight: '700' }}>
-                    H2S: {baseLiveValues.h2s == null ? '—' : `${baseLiveValues.h2s} PPM`}
+                    H2S: {h2sStats.current == null ? '—' : `${h2sStats.current} PPM`}
                   </span>
                 </div>
               </div>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <div data-pdf-hide="true" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
               {renderTimeframePills('odour', '#8b5cf6')}
               <button
                 onClick={(e) => { e.stopPropagation(); setFullscreenGraph('odour'); }}
@@ -2322,7 +2370,7 @@ const Analysis = () => {
           {/* Multi-Area Gas Chart with Brush Scroller */}
           <div style={{ height: '245px', width: '100%' }}>
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={displayedOdourData} margin={{ top: 15, right: 10, left: -20, bottom: 0 }}>
+              <AreaChart data={displayedOdourData} margin={{ top: 18, right: 16, left: 4, bottom: 4 }}>
                 <defs>
                   <linearGradient id="odourGrad" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="5%" stopColor="#10b981" stopOpacity={0.3} />
@@ -2331,7 +2379,7 @@ const Analysis = () => {
                 </defs>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border-color)" opacity={0.5} />
                 <XAxis dataKey="date" axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: 'var(--text-secondary)' }} />
-                <YAxis domain={[0, 'auto']} unit=" PPM" axisLine={false} tickLine={false} tick={{ fontSize: 10.5, fill: 'var(--text-secondary)' }} />
+                <YAxis width={62} domain={[0, 'auto']} unit=" PPM" axisLine={false} tickLine={false} tick={{ fontSize: 10.5, fill: 'var(--text-secondary)' }} />
                 <RechartsTooltip content={<StockTooltip unit="PPM" multi={true} benchmark={`Threshold ${odourDangerLimit} PPM`} />} />
                 
                 {/* Alert Reference Line */}
@@ -2418,7 +2466,7 @@ const Analysis = () => {
               </div>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <div data-pdf-hide="true" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
               {renderTimeframePills('smoke', '#ef4444')}
               <button
                 onClick={(e) => { e.stopPropagation(); setFullscreenGraph('smoke'); }}
@@ -2433,7 +2481,7 @@ const Analysis = () => {
           {/* Area Chart with Brush Scroller */}
           <div style={{ height: '245px', width: '100%' }}>
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={displayedSmokeData} margin={{ top: 15, right: 10, left: -20, bottom: 0 }}>
+              <AreaChart data={displayedSmokeData} margin={{ top: 18, right: 16, left: 4, bottom: 4 }}>
                 <defs>
                   <linearGradient id="smokeGradient" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="5%" stopColor="#ef4444" stopOpacity={0.35} />
@@ -2442,7 +2490,7 @@ const Analysis = () => {
                 </defs>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border-color)" opacity={0.5} />
                 <XAxis dataKey="date" axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: 'var(--text-secondary)' }} />
-                <YAxis domain={[0, 'auto']} unit=" PPM" axisLine={false} tickLine={false} tick={{ fontSize: 10.5, fill: 'var(--text-secondary)' }} />
+                <YAxis width={60} domain={[0, 'auto']} unit=" PPM" axisLine={false} tickLine={false} tick={{ fontSize: 10.5, fill: 'var(--text-secondary)' }} />
                 <RechartsTooltip content={<StockTooltip unit=" PPM" metricName="Smoke Level" benchmark={`Alert >= ${smokeDangerLimit} PPM`} />} />
                 
                 {/* Threshold Lines */}
@@ -2530,7 +2578,7 @@ const Analysis = () => {
               </div>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <div data-pdf-hide="true" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
               {renderTimeframePills('water', '#3b82f6')}
               <button
                 onClick={(e) => { e.stopPropagation(); setFullscreenGraph('water'); }}
@@ -2545,7 +2593,7 @@ const Analysis = () => {
           {/* Area Chart with Brush Scroller */}
           <div style={{ height: '245px', width: '100%' }}>
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={displayedWaterData} margin={{ top: 15, right: 10, left: -20, bottom: 0 }}>
+              <AreaChart data={displayedWaterData} margin={{ top: 18, right: 16, left: 4, bottom: 4 }}>
                 <defs>
                   <linearGradient id="waterGrad" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.35} />
@@ -2554,7 +2602,7 @@ const Analysis = () => {
                 </defs>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border-color)" opacity={0.5} />
                 <XAxis dataKey="date" axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: 'var(--text-secondary)' }} />
-                <YAxis domain={[0, 100]} ticks={[15, 85]} tickFormatter={(v) => v >= 50 ? 'High' : 'Low'} axisLine={false} tickLine={false} tick={{ fontSize: 10.5, fontWeight: 700, fill: 'var(--text-secondary)' }} />
+                <YAxis width={44} domain={[0, 100]} ticks={[15, 85]} tickFormatter={(v) => v >= 50 ? 'High' : 'Low'} axisLine={false} tickLine={false} tick={{ fontSize: 10.5, fontWeight: 700, fill: 'var(--text-secondary)' }} />
                 <RechartsTooltip content={<StockTooltip valueFormatter={(v) => (v == null ? '—' : (isWaterAlert(v) ? 'Low' : 'High'))} metricName="Water Level" benchmark="State: High / Low" />} />
                 
                 {/* Benchmark Lines */}
@@ -2634,9 +2682,9 @@ const Analysis = () => {
 
                 {/* Stock Ticker Strip */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '0.25rem', flexWrap: 'wrap' }}>
-                  <span>{chartTimeframes.usage === '1H' ? 'Slot Avg' : 'Daily Avg'}: <strong style={{ color: 'var(--text-primary)' }}>{usageStats.avg} {chartTimeframes.usage === '1H' ? 'Visits/slot' : 'Visits/day'}</strong></span>
+                  <span>{chartTimeframes.usage === 'FY' ? 'Monthly Avg' : (['1H', 'Today', 'Yesterday'].includes(chartTimeframes.usage) ? 'Slot Avg' : 'Daily Avg')}: <strong style={{ color: 'var(--text-primary)' }}>{usageStats.avg ?? 0} {chartTimeframes.usage === 'FY' ? 'Visits/mo' : (['1H', 'Today', 'Yesterday'].includes(chartTimeframes.usage) ? 'Visits/slot' : 'Visits/day')}</strong></span>
                   <span>•</span>
-                  <span>Peak: <strong style={{ color: 'var(--text-primary)' }}>{usageStats.max} Visits</strong></span>
+                  <span>Peak: <strong style={{ color: 'var(--text-primary)' }}>{usageStats.max ?? 0} Visits</strong></span>
                   <span>•</span>
                   <span>Timeline: <strong style={{ color: '#8b5cf6' }}>{
                     chartTimeframes.usage === '1H' ? 'Last 1 Hour' :
@@ -2650,7 +2698,7 @@ const Analysis = () => {
               </div>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <div data-pdf-hide="true" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
               {renderTimeframePills('usage', '#8b5cf6')}
               <button
                 onClick={(e) => { e.stopPropagation(); setFullscreenGraph('usage'); }}
@@ -2665,7 +2713,7 @@ const Analysis = () => {
           {/* Line / Area Chart with Brush Scroller */}
           <div style={{ height: '245px', width: '100%' }}>
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={displayedUsageData} margin={{ top: 15, right: 10, left: -20, bottom: 0 }}>
+              <AreaChart data={displayedUsageData} margin={{ top: 18, right: 16, left: 4, bottom: 4 }}>
                 <defs>
                   <linearGradient id="usageLineGrad" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="5%" stopColor="#8b5cf6" stopOpacity={0.35} />
@@ -2674,7 +2722,7 @@ const Analysis = () => {
                 </defs>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border-color)" opacity={0.5} />
                 <XAxis dataKey="date" axisLine={false} tickLine={false} tick={{ fontSize: 10.5, fill: 'var(--text-secondary)' }} />
-                <YAxis domain={[0, 'auto']} allowDecimals={false} axisLine={false} tickLine={false} tick={{ fontSize: 10.5, fill: 'var(--text-secondary)' }} />
+                <YAxis width={42} domain={[0, 'auto']} allowDecimals={false} axisLine={false} tickLine={false} tick={{ fontSize: 10.5, fill: 'var(--text-secondary)' }} />
                 <RechartsTooltip content={<StockTooltip unit="Visits" metricName="Daily User Footfall" benchmark="Daily Footfall" />} />
 
                 <Area
@@ -2758,7 +2806,7 @@ const Analysis = () => {
                         {modalData.title}
                       </h2>
                       <span style={{ fontSize: '1.75rem', fontWeight: '800', color: modalData.color, letterSpacing: '-0.5px' }}>
-                        {modalData.currentDisplay ?? `${modalData.stats?.current} ${modalData.yUnit}`}
+                        {modalData.currentDisplay ?? (modalData.stats?.current != null ? `${modalData.stats.current}${modalData.yUnit}` : '—')}
                       </span>
                     </div>
                     <span style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', marginTop: '0.2rem', display: 'block' }}>

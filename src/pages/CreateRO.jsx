@@ -115,7 +115,7 @@ const CreateRO = () => {
       const locStr = String(ro.location || '').toLowerCase();
       const contactStr = String(ro.contact || '').replace(/\D/g, '');
       const statusStr = String(ro.status || '').toLowerCase();
-      const omcName = String(getOmcName(ro.omc_id) || '').toLowerCase();
+      const omcName = isOmcAdmin ? '' : String(getOmcName(ro.omc_id) || '').toLowerCase();
 
       // 1. Exact ID match (by visible table ID, e.g. "1", "2", "ro 1", "id 1", "#1")
       if (isNumericSearch) {
@@ -396,7 +396,7 @@ const CreateRO = () => {
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Search Retail Outlets by ID, Name, Location, or OMC..."
+              placeholder={isOmcAdmin ? "Search by ID, Name, or Location..." : "Search Retail Outlets by ID, Name, Location, or OMC..."}
               autoComplete="off"
               style={{
                 width: '100%', padding: '0.85rem 2.5rem 0.85rem 3rem',

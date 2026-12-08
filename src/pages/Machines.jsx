@@ -661,7 +661,7 @@ const Machines = () => {
       const machineId = String(machine.id || machine.name || '').toLowerCase();
       const cleanDigits = machineId.replace(/\D/g, '');
       const roName = String(getRoName(machine.roId || machine.ro_id) || '').toLowerCase();
-      const clientName = String(getClientNameByRo(machine.roId || machine.ro_id, machine) || '').toLowerCase();
+      const clientName = (isRoUser || isOmcAdmin) ? '' : String(getClientNameByRo(machine.roId || machine.ro_id, machine) || '').toLowerCase();
       const typeStr = String(machine.type || '').toLowerCase();
       const statusStr = String(machine.status || '').toLowerCase();
 
@@ -1441,7 +1441,7 @@ const Machines = () => {
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder={isRoUser ? "Search machines by ID..." : "Search machines by ID, RO, or OMC..."}
+              placeholder={isRoUser ? "Search machines by ID..." : isOmcAdmin ? "Search machines by ID or RO..." : "Search machines by ID, RO, or OMC..."}
               autoComplete="off"
               style={{
                 width: '100%', padding: '0.85rem 2.5rem 0.85rem 3rem',

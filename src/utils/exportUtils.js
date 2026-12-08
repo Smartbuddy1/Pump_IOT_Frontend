@@ -145,8 +145,10 @@ export const exportToPDF = (title, columns, rows, options = {}) => {
       doc.setFont("helvetica", "bold");
       doc.setFontSize(9);
       doc.setTextColor(30, 41, 59); // Slate 800
-      doc.text(metaParts.join('   |   '), centerX, currentY, { align: 'center', maxWidth: pageWidth - 28 });
-      currentY += 4.5;
+      const metaText = metaParts.join('   |   ');
+      const metaLines = doc.splitTextToSize(metaText, pageWidth - 28);
+      doc.text(metaLines, centerX, currentY, { align: 'center' });
+      currentY += (metaLines.length * 4.2) + 0.5;
     }
 
     const genTimestamp = new Date().toLocaleString('en-IN', {
@@ -223,15 +225,15 @@ export const exportToPDF = (title, columns, rows, options = {}) => {
       invokeAutoTable(doc, tableConfig);
     }
 
-    // 4.5. Embed Graphical Charts if provided
+    // 4.5. Embed Graphical Charts if provided (preserve natural aspect ratio, crisp 2-col pagination)
     if (Array.isArray(options.chartImages) && options.chartImages.length > 0) {
       let currentY = (doc.lastAutoTable && doc.lastAutoTable.finalY) ? doc.lastAutoTable.finalY + 8 : (lineY + 6);
 
-      const maxContentY = pageHeight - 30; // Leave space for signature footer (sigLineY is pageHeight - 20)
+      const maxContentY = pageHeight - 30; // Leave space for signature footer (sigLineY is pageHeight - 22)
       const checkPageBreak = (neededHeight) => {
         if (currentY + neededHeight > maxContentY) {
           doc.addPage();
-          currentY = 20;
+          currentY = 18;
           return true;
         }
         return false;
@@ -242,50 +244,54 @@ export const exportToPDF = (title, columns, rows, options = {}) => {
       doc.setFontSize(10.5);
       doc.setTextColor(30, 41, 59);
       doc.text("GRAPHICAL SENSOR ANALYSIS & TRENDS", centerX, currentY, { align: 'center' });
-      currentY += 6;
+      currentY += 5.5;
 
-      const charts = options.chartImages;
-      // Chart height: When table is hidden, 57mm fits all 3 rows perfectly on a single page!
-      const cardHeight = options.hideTable ? 57 : 48;
+      const normalizeChart = (entry) => {
+        if (!entry) return null;
+        if (typeof entry === 'string') return { src: entry, width: 0, height: 0 };
+        if (typeof entry === 'object' && entry.src) return { src: entry.src, width: Number(entry.width) || 0, height: Number(entry.height) || 0 };
+        return null;
+      };
+
+      const charts = options.chartImages.map(normalizeChart).filter(Boolean);
+      const colWidth = 88;
+      const maxBoxH = options.hideTable ? 68 : 54;
       const gapY = options.hideTable ? 5 : 4;
 
-      // Row 1: Temperature & Humidity
-      if (charts[0] || charts[1]) {
-        checkPageBreak(cardHeight + 4);
-        if (charts[0]) doc.addImage(charts[0], 'PNG', 14, currentY, 88, cardHeight);
-        if (charts[1]) doc.addImage(charts[1], 'PNG', 108, currentY, 88, cardHeight);
-        currentY += cardHeight + gapY;
-      }
-
-      // Row 2: Odour & Water Alerts
-      if (charts[2] || charts[3]) {
-        checkPageBreak(cardHeight + 4);
-        if (charts[2]) doc.addImage(charts[2], 'PNG', 14, currentY, 88, cardHeight);
-        if (charts[3]) doc.addImage(charts[3], 'PNG', 108, currentY, 88, cardHeight);
-        currentY += cardHeight + gapY;
-      }
-
-      // Row 3: Machine Usage (Visits) - Standard 88mm width matching other cards, centered to preserve aspect ratio
-      if (charts[4]) {
-        checkPageBreak(cardHeight + 4);
-        const cardWidth = 88;
-        if (charts[5]) {
-          doc.addImage(charts[4], 'PNG', 14, currentY, cardWidth, cardHeight);
-          doc.addImage(charts[5], 'PNG', 108, currentY, cardWidth, cardHeight);
-        } else {
-          // Exactly 5 charts: center the 5th chart horizontally so it doesn't stretch or overlap
-          const centeredX = (pageWidth - cardWidth) / 2;
-          doc.addImage(charts[4], 'PNG', centeredX, currentY, cardWidth, cardHeight);
+      const getDrawSize = (chart) => {
+        if (chart.width > 0 && chart.height > 0) {
+          const aspect = chart.width / chart.height;
+          let drawW = colWidth;
+          let drawH = drawW / aspect;
+          if (drawH > maxBoxH) {
+            drawH = maxBoxH;
+            drawW = drawH * aspect;
+          }
+          return { drawW, drawH };
         }
-        currentY += cardHeight + gapY;
-      }
+        return { drawW: colWidth, drawH: options.hideTable ? 57 : 48 };
+      };
 
-      // Any additional charts beyond 6
-      for (let i = 6; i < charts.length; i += 2) {
-        checkPageBreak(cardHeight + 4);
-        if (charts[i]) doc.addImage(charts[i], 'PNG', 14, currentY, 88, cardHeight);
-        if (charts[i + 1]) doc.addImage(charts[i + 1], 'PNG', 108, currentY, 88, cardHeight);
-        currentY += cardHeight + gapY;
+      for (let i = 0; i < charts.length; i += 2) {
+        const leftChart = charts[i];
+        const rightChart = charts[i + 1] || null;
+        const leftSize = getDrawSize(leftChart);
+        const rightSize = rightChart ? getDrawSize(rightChart) : { drawW: 0, drawH: 0 };
+        const rowHeight = Math.max(leftSize.drawH, rightSize.drawH);
+
+        checkPageBreak(rowHeight + 2);
+
+        if (rightChart) {
+          const leftX = 14 + (colWidth - leftSize.drawW) / 2;
+          const rightX = 108 + (colWidth - rightSize.drawW) / 2;
+          doc.addImage(leftChart.src, 'PNG', leftX, currentY, leftSize.drawW, leftSize.drawH);
+          doc.addImage(rightChart.src, 'PNG', rightX, currentY, rightSize.drawW, rightSize.drawH);
+        } else {
+          const centeredX = (pageWidth - leftSize.drawW) / 2;
+          doc.addImage(leftChart.src, 'PNG', centeredX, currentY, leftSize.drawW, leftSize.drawH);
+        }
+
+        currentY += rowHeight + gapY;
       }
     }
 
