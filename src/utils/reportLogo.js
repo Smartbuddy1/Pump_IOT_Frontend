@@ -19,3 +19,15 @@ export function encodeReportLogo(image) {
     scale *= 0.8;
   }
 }
+
+// An "All ROs" report must never pick the first logo in the list.
+export function resolveReportOutlet(ros, machines, selectedRo, selectedMachine) {
+  let id = selectedRo;
+  if (!id || id === 'All') {
+    if (!selectedMachine || selectedMachine === 'All') return null;
+    const machine = machines.find(m => String(m.name || m.id) === String(selectedMachine));
+    id = machine?.ro_id ?? machine?.roId;
+  }
+  if (id == null) return null;
+  return ros.find(ro => String(ro.id) === String(id) || String(ro.db_id) === String(id)) ?? null;
+}

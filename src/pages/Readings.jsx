@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useMemo, Component } from 'react';
+import React, { useState, useEffect, useMemo, useRef, Component } from 'react';
+import { getWaterLabel, liveWaterPercent } from '../utils/telemetry';
 import {
   Activity,
   Radio,
@@ -86,7 +87,9 @@ const ReadingsContent = () => {
 
   // Fetch 2-day readings from backend API
   const [olderCursor, setOlderCursor] = useState(null);
+  const liveSequence = useRef(0);
   const fetchReadings = async (beforeId = null) => {
+    const sequenceAtRequest = liveSequence.current;
     try {
       setLoading(true);
       const res = await api.get('/analytics/readings', {
@@ -94,7 +97,12 @@ const ReadingsContent = () => {
       });
       if (res.data?.success && Array.isArray(res.data.data)) {
         const rows = res.data.data;
-        setReadings(prev => beforeId ? [...prev, ...rows] : rows);
+        // Keep packets received while this request was in flight, even on refresh.
+        setReadings(prev => {
+          const keep = beforeId ? prev : prev.filter(row => row.liveSequence > sequenceAtRequest);
+          const ids = new Set(keep.map(row => String(row.id)));
+          return [...keep, ...rows.filter(row => !ids.has(String(row.id)))];
+        });
         setOlderCursor(rows.length === 500 ? rows.at(-1).id : null);
       }
     } catch (err) {
@@ -118,16 +126,11 @@ const ReadingsContent = () => {
 
   // Socket.IO real-time listener with deduplication & crash-proof number validation
   useEffect(() => {
-    let lastKey = '';
     const handleNewTelemetry = (data) => {
       if (!data || !data.machineId) return;
 
-      const dedupeKey = `${data.machineId}_${data.temperature}_${data.humidity}_${data.odour}_${data.nh3}_${data.h2s}_${data.smoke ?? 0}`;
-      if (dedupeKey === lastKey) return;
-      lastKey = dedupeKey;
-      setTimeout(() => { if (lastKey === dedupeKey) lastKey = ''; }, 3000);
-
-      const newId = `live-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+      const sequence = ++liveSequence.current;
+      const newId = data.id ?? `live-${sequence}`;
       const parsedTemp = parseFloat(String(data.temperature ?? '').replace(/[^0-9.-]/g, ''));
       const cleanTemp = !isNaN(parsedTemp) ? parsedTemp : null;
 
@@ -155,13 +158,15 @@ const ReadingsContent = () => {
         nh3: cleanNh3,
         h2s: cleanH2s,
         smoke: cleanSmoke,
-        water: (data.water === 1 || data.water === '1' || String(data.water).toLowerCase() === 'normal') ? 'Normal' : (data.water === 0 || data.water === '0' || String(data.water).toLowerCase() === 'low' ? 'Low' : (data.water ?? null)),
+        water: liveWaterPercent(data),
+        liveSequence: sequence,
         timestamp: data.timestamp || new Date().toISOString(),
         isLiveStream: true
       };
 
-      // Cap memory array to 2000 items so browser never runs out of memory or crashes
+      // Equal measurements can be different samples. Only deduplicate by the persisted ID.
       setReadings(prev => {
+        if (prev.some(row => String(row.id) === String(newId))) return prev;
         const live = prev.filter(row => row.isLiveStream).slice(0, 499);
         return [newEntry, ...live, ...prev.filter(row => !row.isLiveStream)];
       });
@@ -342,21 +347,6 @@ const ReadingsContent = () => {
     }
     return range;
   }, [currentPage, totalPages]);
-
-  // Helper to normalize water level
-  const getWaterLabel = (water) => {
-    if (water == null || water === '') return 'Unavailable';
-    const s = String(water).trim().toLowerCase();
-    if (s === 'low' || s === '0' || s === 'refill' || s === 'danger') return 'Low';
-    if (s === 'normal' || s === '1' || s === 'ok') return 'Normal';
-    const num = Number(water);
-    if (!isNaN(num)) {
-      if (num === 0) return 'Low';
-      if (num === 1) return 'Normal';
-      return num <= 20 ? 'Low' : 'Normal';
-    }
-    return 'Normal';
-  };
 
   // Export to PDF
   const handleExportPDF = () => {

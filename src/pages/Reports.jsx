@@ -33,6 +33,8 @@ import {
 } from 'lucide-react';
 import { socket } from '../hooks/useSocket';
 import { exportToPDF, exportToExcel } from '../utils/exportUtils';
+import { isOffline, isOutletInactive } from '../utils/machineStatus';
+import { resolveReportOutlet } from '../utils/reportLogo';
 import PrintHeader from '../components/PrintHeader';
 import PrintFooter from '../components/PrintFooter';
 import { matchesMachineQuery } from '../utils/machineSearchUtils';
@@ -500,25 +502,6 @@ const Reports = () => {
     // Sort newest dates first (descending)
     targetDates.sort((a, b) => b.localeCompare(a));
 
-    const isMachineInactive = (machineOrId, list = macList) => {
-      let m = typeof machineOrId === 'object' && machineOrId !== null ? machineOrId : null;
-      if (!m && machineOrId) {
-        const key = String(machineOrId).toLowerCase().trim();
-        m = (list || []).find(item =>
-          String(item.name || '').toLowerCase().trim() === key ||
-          String(item.id || '').toLowerCase().trim() === key ||
-          String(item.db_id || '') === String(machineOrId) ||
-          String(item.name || '').toLowerCase() === key
-        );
-      }
-      if (!m) return false;
-      const ro = (roList || []).find(r => String(r.id) === String(m.ro_id || m.roId) || String(r.db_id) === String(m.ro_id || m.roId));
-      const isRoInactive = (m.ro_status && String(m.ro_status).toLowerCase() === 'inactive') || (ro && String(ro.status || '').toLowerCase() === 'inactive');
-      if (isRoInactive) return true;
-      const s = String(m.status || 'Inactive').trim().toLowerCase();
-      return s === 'inactive' || s === 'offline';
-    };
-
     if (activeTab === 'Sensor Telemetry Logs') {
       try {
         const params = {};
@@ -547,13 +530,6 @@ const Reports = () => {
 
         if (Array.isArray(liveRows) && liveRows.length > 0) {
           const formatted = liveRows
-            .filter(r => {
-              const rowYmd = r.date_ymd || (typeof r.raw_date === 'string' ? r.raw_date.split('T')[0] : '');
-              if (rowYmd === todayYMD && isMachineInactive(r.machineId, macList)) {
-                return false;
-              }
-              return true;
-            })
             .map(r => ({
               machineId: r.machineId,
               date: r.date,
@@ -626,11 +602,8 @@ const Reports = () => {
         const rows = [];
         const seenRowKeys = new Set();
 
-        // 1. Add direct database footfall records (hiding today's entry if machine is Inactive today; keeping past days)
+        // Include every recorded visit, even if the device has since disconnected.
         liveFootfallRows.forEach(r => {
-          if (r.date === todayYMD && isMachineInactive(r.machineId, macList)) {
-            return;
-          }
           const ro = roList.find(rItem => String(rItem.id) === String(r.ro_id) || String(rItem.db_id) === String(r.ro_id));
           const rowKey = `${String(r.machineId).toLowerCase().trim()}_${r.date}`;
           seenRowKeys.add(rowKey);
@@ -648,7 +621,7 @@ const Reports = () => {
         // 2. Ensure currently Active target machines are shown for today even at 0 visits (never Inactive machines)
         if (!targetDates.length || targetDates.includes(todayYMD)) {
           targetMachines.forEach(m => {
-            if (isMachineInactive(m, macList)) return;
+            if (isOffline(m) || isOutletInactive(m, roList, omcs)) return;
             const mName = m.name || m.id;
             const key = `${String(mName).toLowerCase().trim()}_${todayYMD}`;
             if (!seenRowKeys.has(key)) {
@@ -720,8 +693,7 @@ const Reports = () => {
           if (mInstallDate && ymdDate && ymdDate < mInstallDate) {
             return;
           }
-          // Hide today's alerts when machine is Inactive today; keep historical (< today) alerts
-          if (ymdDate === todayYMD && isMachineInactive(matchingMachine, macList)) {
+          if (ymdDate === todayYMD && isOutletInactive(matchingMachine, roList, omcs)) {
             return;
           }
 
@@ -987,6 +959,12 @@ const Reports = () => {
   };
 
   // High-Definition PDF Export with Logos & Filter Details
+  const reportOutlet = resolveReportOutlet(
+    omcRos, filteredMachinesForDropdown,
+    isRoUser ? (user?.roId ?? user?.ro_id ?? currentRo?.id) : selectedRo, selectedMachine
+  );
+  const reportRoName = reportOutlet?.name ?? (isRoUser ? currentRoName : (selectedRo === 'All' ? 'All ROs' : 'Selected RO'));
+
   const handleExportPDF = () => {
     if (!isFilterApplied || displayedData.length === 0) {
       alert('Please select filters and click "Apply Filter" to generate data before exporting.');
@@ -1111,7 +1089,8 @@ const Reports = () => {
       {
         orientation: activeTab === 'Sensor Telemetry Logs' ? 'landscape' : 'portrait',
         clientName: activeOmcName,
-        roName: selectedRo !== 'All' ? (omcRos.find(r => String(r.id) === String(selectedRo))?.name || 'Selected RO') : 'All ROs',
+        roName: reportRoName,
+        reportLogo: reportOutlet?.report_logo,
         machineName: activeMachineName,
         machineId: isSingleMachine ? (displayedData[0]?.machineId || (activeMachineName !== 'All Machines' ? activeMachineName : null)) : null,
         dateRange: filterType === 'Financial Year' ? financialYear : `${fromDate || 'Start'} to ${toDate || 'End'}`,
@@ -1346,7 +1325,8 @@ const Reports = () => {
           }
           return selectedClient !== 'All' ? selectedClient : 'All';
         })()}
-        roName={isRoUser ? (currentRoName || 'Retail Outlet') : (selectedRo !== 'All' ? (omcRos.find(r => String(r.id) === String(selectedRo))?.name || 'Selected RO') : 'All ROs')}
+        roName={reportRoName}
+        reportLogo={reportOutlet?.report_logo}
         machineName={selectedMachine !== 'All' ? (machines.find(m => String(m.id) === String(selectedMachine))?.name || selectedMachine) : 'All Machines'}
         dateRange={filterType === 'Financial Year' ? financialYear : `${fromDate || 'Start'} to ${toDate || 'End'}`}
       />

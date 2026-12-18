@@ -4,6 +4,7 @@
  * (Super Admin Dashboard, OMC Dashboard, and RO Dashboard).
  */
 
+import { isOffline, isOutletInactive } from './machineStatus';
 import { isSuperAdminUser, isOmcAdminUser, isRoLevelUser } from './roleUtils';
 
 const toLocalYmd = (val) => {
@@ -32,17 +33,6 @@ export const getConsolidatedAlerts = ({
     if (raw === undefined || raw === null || raw === '') return fallback;
     const parsed = parseFloat(raw);
     return Number.isFinite(parsed) ? parsed : fallback;
-  };
-
-  const isMachineInactive = (m) => {
-    if (!m) return false;
-    const statusStr = String(m.status || '').toLowerCase();
-    const matchedRo = ros.find(r => String(r.id) === String(m.ro_id || m.roId) || (m.roName && r.name === m.roName));
-    const roInactive = (matchedRo && String(matchedRo.status || '').toLowerCase() === 'inactive') || String(m.ro_status || '').toLowerCase() === 'inactive';
-    const parentOmcId = matchedRo?.omc_id ?? matchedRo?.omcId;
-    const matchedOmc = parentOmcId != null ? omcs.find(o => String(o.id) === String(parentOmcId) || String(o.db_id) === String(parentOmcId)) : null;
-    const omcInactive = (matchedOmc && String(matchedOmc.status || '').toLowerCase() === 'inactive') || String(m.omc_status || '').toLowerCase() === 'inactive';
-    return statusStr === 'inactive' || statusStr === 'offline' || roInactive || omcInactive;
   };
 
   let activeMachinesForUser = machines;
@@ -139,8 +129,7 @@ export const getConsolidatedAlerts = ({
     const timestamp = alert.timestamp || alert.created_at || new Date().toISOString();
     const rawDate = toLocalYmd(timestamp);
     const roIsInactive = resolvedRo && String(resolvedRo.status || '').toLowerCase() === 'inactive';
-    // Hide today's alerts for currently Inactive machines/ROs; preserve past (< today) historical alerts
-    if (rawDate === todayYmd && (isMachineInactive(machine) || roIsInactive)) {
+    if (rawDate === todayYmd && (isOutletInactive(machine, ros, omcs) || roIsInactive)) {
       return null;
     }
     let displayMachineId = machine?.name || alert.machineName || alert.machine_name || (isNaN(Number(alertMacStr)) ? alertMacStr : '') || (machine ? machine.id : '') || alertMacStr || 'Unknown Machine';
@@ -179,7 +168,7 @@ export const getConsolidatedAlerts = ({
   // 2. Generate Live Sensor Alerts based on active telemetry
   const liveAlerts = [];
   activeMachinesForUser.forEach(m => {
-    if (isMachineInactive(m)) return;
+    if (isOffline(m) || isOutletInactive(m, ros, omcs)) return;
     const mId = m.name || m.id;
     const matchedRo = ros.find(r => String(r.id) === String(m.ro_id || m.roId) || r.name === m.roName);
     const mRoName = matchedRo ? matchedRo.name : (m.roName || 'Retail Outlet');

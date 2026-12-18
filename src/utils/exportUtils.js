@@ -94,6 +94,7 @@ export const exportToPDF = (title, columns, rows, options = {}) => {
     const orientation = options.orientation === 'landscape' ? 'landscape' : 'portrait';
 
     const doc = new jsPDF({
+      compress: true,
       orientation,
       unit: 'mm',
       format: 'a4'
@@ -108,7 +109,19 @@ export const exportToPDF = (title, columns, rows, options = {}) => {
     const logoH = 18;
     const logoY = 6.5;
 
-    // Right Logo (Aarya Innovtech / SmartBuddy Branding; skip duplicate left logo)
+    if (options.reportLogo?.startsWith('data:image/jpeg;base64,')) {
+      try {
+        const { width, height } = doc.getImageProperties(options.reportLogo);
+        const scale = Math.min(logoW / width, logoH / height);
+        const w = width * scale;
+        const h = height * scale;
+        doc.addImage(options.reportLogo, 'JPEG', 14 + (logoW - w) / 2, logoY + (logoH - h) / 2, w, h);
+      } catch (error) {
+        console.warn('Could not render outlet logo', error);
+      }
+    }
+
+    // Right logo is the platform brand.
     try {
       doc.addImage(LOGO_RIGHT_BASE64, 'PNG', pageWidth - 14 - logoW, logoY, logoW, logoH);
     } catch (e) {

@@ -31,9 +31,10 @@ try {
   await page.waitForFunction(() => Boolean(sessionStorage.getItem('token')));
   await page.goto(base + 'machines');
   await page.getByText('TESTOMC001', { exact: true }).first().waitFor();
-  execFileSync(process.env.OMC_TEST_PUBLISHER, ['-h','127.0.0.1','-p',process.env.OMC_TEST_MQTT_PORT,
+  const publish = message => execFileSync(process.env.OMC_TEST_PUBLISHER, ['-h','127.0.0.1','-p',process.env.OMC_TEST_MQTT_PORT,
     '-u','TESTOMC001','-P',process.env.OMC_TEST_PASSWORD,'-t','petroleum/iot/telemetry/TESTOMC001',
-    '-m','TESTOMC001,PERSON_IN'], { stdio: 'ignore', timeout: 5000 });
+    '-m',message], { stdio: 'ignore', timeout: 5000 });
+  publish('TESTOMC001,PERSON_IN');
   let timer;
   try {
     await Promise.race([footfall, new Promise((_, reject) => {
@@ -43,6 +44,24 @@ try {
     clearTimeout(timer);
   }
   await page.getByRole('heading',{name:'Machines',exact:true}).waitFor();
+  const connected = page.waitForEvent('websocket', { timeout: 10000 }).then(ws =>
+    ws.waitForEvent('framereceived', { predicate: frame => String(frame.payload).startsWith('40'), timeout: 10000 }));
+  await page.goto(base + 'readings');
+  await connected;
+  const samples = page.locator('tbody tr:visible').filter({ hasText: 'TESTOMC001' });
+  await samples.first().waitFor();
+  const before = await samples.count();
+  const sendWater = water => publish(JSON.stringify({ machine_id: 'TESTOMC001', temperature: 26, water }));
+  sendWater(1);
+  await samples.first().getByText('Normal', { exact: true }).waitFor({ timeout: 8000 });
+  sendWater('1%');
+  await samples.first().getByText('Low', { exact: true }).waitFor({ timeout: 8000 });
+  assert.equal(await samples.count(), before + 2);
+  await page.reload();
+  await samples.first().getByText('Low', { exact: true }).waitFor({ timeout: 8000 });
+  assert.equal(await samples.count(), before + 2);
+  console.log('Live and reloaded water readings agree for binary 1 and 1%.');
+
   for (const route of ['reports','analysis','feedback/TESTOMC001']) {
     await page.goto(base + route);
     await page.getByRole('heading').first().waitFor();

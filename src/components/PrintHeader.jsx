@@ -2,7 +2,7 @@ import React, { useMemo } from 'react';
 import { LOGO_RIGHT_BASE64 } from '../utils/logoAssets';
 import { useAuth } from '../context/AuthContext';
 
-const PrintHeader = ({ title = 'Telemetry Report', subtitle, clientName, roName, machineName, dateRange }) => {
+const PrintHeader = ({ title = 'Telemetry Report', subtitle, clientName, roName, machineName, dateRange, reportLogo }) => {
   const { user } = useAuth();
   const currentDate = useMemo(() => new Date().toLocaleString('en-IN', {
     day: '2-digit', month: 'short', year: 'numeric',
@@ -13,7 +13,9 @@ const PrintHeader = ({ title = 'Telemetry Report', subtitle, clientName, roName,
   return (
     <div className="print-only" style={{ display: 'none', width: '100%', marginBottom: '20px', fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, sans-serif" }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-        <div style={{ width: '180px' }} />
+        <div style={{ width: '180px' }}>
+          {reportLogo && <img src={reportLogo} alt="Retail outlet logo" style={{ maxHeight: '75px', maxWidth: '170px', objectFit: 'contain' }} />}
+        </div>
 
         <div style={{ textAlign: 'center', flexGrow: 1, padding: '0 15px' }}>
           <h2 style={{ margin: '0 0 4px 0', color: '#059669', fontSize: '16pt', fontWeight: '800', textTransform: 'uppercase', letterSpacing: '0.5px' }}>

@@ -13,6 +13,9 @@ import {
 import api, { readPages } from '../services/api';
 import { socket } from '../hooks/useSocket';
 import { exportToPDF } from '../utils/exportUtils';
+import { liveWaterPercent, waterPercent, isWaterAlert, getWaterLabel } from '../utils/telemetry';
+import { isOffline, isOutletInactive } from '../utils/machineStatus';
+import { resolveReportOutlet } from '../utils/reportLogo';
 import PrintHeader from '../components/PrintHeader';
 import PrintFooter from '../components/PrintFooter';
 import html2canvas from 'html2canvas';
@@ -79,21 +82,6 @@ const StockTooltip = ({ active, payload, label, unit = '', metricName = '', benc
   );
 };
 
-// Helper to accurately classify water alert status (0 / Low is alert, 1 / Normal is safe)
-const isWaterAlert = (w) => {
-  if (w === undefined || w === null || String(w).trim() === '') return false;
-  const s = String(w).replace('%', '').trim().toLowerCase();
-  if (s === 'low' || s === '0' || s === 'refill' || s === 'empty' || s === 'danger') return true;
-  if (s === 'normal' || s === '1' || s === 'ok' || s === 'full' || s === 'high') return false;
-  const num = Number(s);
-  if (!isNaN(num)) {
-    if (num === 0) return true;
-    if (num === 1) return false;
-    return num <= 20;
-  }
-  return false;
-};
-
 const toNumOrNull = (raw) => {
   if (raw === undefined || raw === null || raw === '') return null;
   const n = Number(String(raw).replace(/[^0-9.-]/g, ''));
@@ -151,22 +139,7 @@ const formatTelemetryPoint = (r, metricType, mode = 'full') => {
   if (metricType === 'temp') val = toNumOrNull(r.temp);
   else if (metricType === 'humidity') val = toNumOrNull(r.humidity);
   else if (metricType === 'odour') val = toNumOrNull(r.vocGas);
-  else if (metricType === 'water') {
-    const rawW = r.water ?? r.live_water ?? r.waterLevel;
-    if (typeof rawW === 'string') {
-      const cleanW = rawW.replace('%', '').trim().toLowerCase();
-      if (cleanW === 'low' || cleanW === 'empty' || cleanW === '0') val = 15;
-      else if (cleanW === 'normal' || cleanW === 'ok' || cleanW === 'full' || cleanW === 'high' || cleanW === '1') val = 85;
-      else if (cleanW !== '') {
-        const num = parseFloat(cleanW);
-        val = Number.isFinite(num) ? num : null;
-      }
-    } else if (typeof rawW === 'number' && Number.isFinite(rawW)) {
-      val = rawW <= 1 ? (rawW === 0 ? 10 : 85) : rawW;
-    } else {
-      val = null;
-    }
-  }
+  else if (metricType === 'water') val = waterPercent(r.water ?? r.live_water);
   else if (metricType === 'smoke') val = toNumOrNull(r.smoke);
   else if (metricType === 'usage') val = 1;
 
@@ -313,11 +286,9 @@ const Analysis = () => {
       const incomingMachId = String(data.machineId || '').trim();
       if (!isSocketEventInScope(incomingMachId, data)) return;
 
-      const rawWaterIncoming = data.water ?? data.waterLevel;
-      const hasWaterIncoming = rawWaterIncoming !== undefined && rawWaterIncoming !== null && String(rawWaterIncoming).trim() !== '';
-      const isWaterLow = hasWaterIncoming && isWaterAlert(rawWaterIncoming);
+      const water = liveWaterPercent(data);
       const newReading = {
-        id: Date.now(),
+        id: data.id ?? Date.now(),
         machineId: incomingMachId,
         temp: toNumOrNull(data.temperature),
         humidity: toNumOrNull(data.humidity),
@@ -325,12 +296,13 @@ const Analysis = () => {
         nh3: toNumOrNull(data.nh3),
         h2s: toNumOrNull(data.h2s),
         smoke: toNumOrNull(data.smoke),
-        water: hasWaterIncoming ? (isWaterLow ? 10 : 85) : null,
-        liveWater: hasWaterIncoming ? (isWaterLow ? 'Low' : 'Normal') : null,
+        water,
+        liveWater: water == null ? null : getWaterLabel(water),
         timestamp: data.timestamp || new Date().toISOString()
       };
 
-      setLiveReadings(prev => [newReading, ...(Array.isArray(prev) ? prev : [])]);
+      setLiveReadings(prev => prev.some(row => String(row.id) === String(newReading.id))
+        ? prev : [newReading, ...prev]);
 
       // Update machine live state
       setMachines(prev => (Array.isArray(prev) ? prev : []).map(m => {
@@ -797,16 +769,7 @@ const Analysis = () => {
     }
   }, [selectedMachine, filteredMachinesForDropdown, machines.length]);
 
-  const isMachineInactive = useCallback((m) => {
-    if (!m) return false;
-    const statusStr = String(m.status || '').toLowerCase();
-    const matchedRo = ros.find(r => String(r.id) === String(m.ro_id || m.roId) || (m.roName && r.name === m.roName));
-    const roInactive = (matchedRo && String(matchedRo.status || '').toLowerCase() === 'inactive') || String(m.ro_status || '').toLowerCase() === 'inactive';
-    const parentOmcId = matchedRo?.omc_id ?? matchedRo?.omcId;
-    const matchedOmc = parentOmcId != null ? omcs.find(o => String(o.id) === String(parentOmcId) || String(o.db_id) === String(parentOmcId)) : null;
-    const omcInactive = (matchedOmc && String(matchedOmc.status || '').toLowerCase() === 'inactive') || String(m.omc_status || '').toLowerCase() === 'inactive';
-    return statusStr === 'inactive' || statusStr === 'offline' || roInactive || omcInactive;
-  }, [ros, omcs]);
+  const hasDisabledOutlet = useCallback(m => isOutletInactive(m, ros, omcs), [ros, omcs]);
 
   const baseLiveValues = useMemo(() => {
     let relevant = filteredMachinesForDropdown;
@@ -814,7 +777,7 @@ const Analysis = () => {
       const match = filteredMachinesForDropdown.find(m => String(m.name) === String(selectedMachine) || String(m.id) === String(selectedMachine) || String(m.db_id) === String(selectedMachine));
       relevant = match ? [match] : [];
     }
-    const activeRelevant = relevant.filter(m => !isMachineInactive(m));
+    const activeRelevant = relevant.filter(m => !isOffline(m) && !hasDisabledOutlet(m));
     if (activeRelevant.length === 0) {
       return { temp: null, hum: null, odour: null, nh3: null, h2s: null, smoke: null, water: null, waterAlerts: 0, visits: 0 };
     }
@@ -837,23 +800,15 @@ const Analysis = () => {
     const h2s = toNumOrNull(latestLive?.h2s) ?? avgOfMachines(m => toNumOrNull(m.live_h2s ?? m.liveH2s));
     const smoke = toNumOrNull(latestLive?.smoke) ?? avgOfMachines(m => toNumOrNull(m.live_smoke ?? m.liveSmoke));
 
-    const getWaterLevel = (w) => {
-      if (w === undefined || w === null || String(w).trim() === '') return null;
-      const cleanW = String(w).replace('%', '').trim().toLowerCase();
-      if (cleanW === 'low' || cleanW === 'empty' || cleanW === '0') return 15;
-      if (cleanW === 'normal' || cleanW === 'ok' || cleanW === 'full' || cleanW === 'high' || cleanW === '1') return 85;
-      const num = parseFloat(cleanW);
-      return Number.isFinite(num) ? num : null;
-    };
-    const latestWater = latestLive ? getWaterLevel(latestLive.water ?? latestLive.liveWater) : null;
-    const waterLevel = latestWater !== null ? latestWater : avgOfMachines(m => getWaterLevel(m.live_water ?? m.liveWater));
+    const latestWater = latestLive ? waterPercent(latestLive.water ?? latestLive.liveWater) : null;
+    const waterLevel = latestWater !== null ? latestWater : avgOfMachines(m => waterPercent(m.live_water ?? m.liveWater));
     const waterAlerts = latestLive
       ? (isWaterAlert(latestLive.water ?? latestLive.liveWater) ? 1 : 0)
       : activeRelevant.filter(m => isWaterAlert(m.live_water ?? m.liveWater)).length;
     const visits = activeRelevant.reduce((sum, m) => sum + (Number(m.visits) || Number(m.usage) || 0), 0);
 
     return { temp, hum, odour, nh3, h2s, smoke, water: waterLevel, waterAlerts, visits };
-  }, [filteredMachinesForDropdown, selectedMachine, machines, isMachineInactive, liveReadings]);
+  }, [filteredMachinesForDropdown, selectedMachine, machines, hasDisabledOutlet, liveReadings]);
 
   const targetMachinesList = useMemo(() => {
     return (selectedMachine && selectedMachine !== 'All')
@@ -861,15 +816,15 @@ const Analysis = () => {
       : filteredMachinesForDropdown;
   }, [selectedMachine, filteredMachinesForDropdown]);
 
-  const allTargetsInactive = useMemo(() => {
-    return targetMachinesList.length > 0 && targetMachinesList.every(isMachineInactive);
-  }, [targetMachinesList, isMachineInactive]);
+  const allOutletsInactive = useMemo(() => {
+    return targetMachinesList.length > 0 && targetMachinesList.every(hasDisabledOutlet);
+  }, [targetMachinesList, hasDisabledOutlet]);
 
-  const inactiveNamesSet = useMemo(() => {
+  const disabledOutletMachines = useMemo(() => {
     return new Set(
-      machines.filter(isMachineInactive).map(m => String(m.name || m.id || '').toLowerCase())
+      machines.filter(hasDisabledOutlet).map(m => String(m.name || m.id || '').toLowerCase())
     );
-  }, [machines, isMachineInactive]);
+  }, [machines, hasDisabledOutlet]);
 
   const allowedDropdownSet = useMemo(() => {
     return new Set(
@@ -903,11 +858,11 @@ const Analysis = () => {
     const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate());
     return list.filter(r => {
       const normId = String(r.machineId || '').toLowerCase();
-      if (!inactiveNamesSet.has(normId)) return true;
+      if (!disabledOutletMachines.has(normId)) return true;
       const d = new Date(r.timestamp);
       return !isNaN(d.getTime()) && d < todayStart;
     });
-  }, [selectedMachine, filteredMachinesForDropdown, allowedDropdownSet, inactiveNamesSet]);
+  }, [selectedMachine, filteredMachinesForDropdown, allowedDropdownSet, disabledOutletMachines]);
 
   const relevantReadings = useMemo(() => filterStreamByMachineAndStatus(liveReadings), [filterStreamByMachineAndStatus, liveReadings]);
   const relevantFootfalls = useMemo(() => filterStreamByMachineAndStatus(liveFootfalls), [filterStreamByMachineAndStatus, liveFootfalls]);
@@ -957,7 +912,7 @@ const Analysis = () => {
       if (!row) return false;
       const rowYmd = row.dateYmd ? String(row.dateYmd).slice(0, 10) : '';
       if (rowYmd && rowYmd > todayYmd) return false;
-      if (allTargetsInactive && (rowYmd === todayYmd || isTodayHistoryLabel(row.date))) return false;
+      if (allOutletsInactive && (rowYmd === todayYmd || isTodayHistoryLabel(row.date))) return false;
       return true;
     });
 
@@ -987,11 +942,11 @@ const Analysis = () => {
       });
 
       const totalYestVisits = Math.max(rawYestTotal, yestEvents.length);
-      const totalTodayVisits = allTargetsInactive ? 0 : Math.max(rawTodayTotal, todayEvents.length);
+      const totalTodayVisits = allOutletsInactive ? 0 : Math.max(rawTodayTotal, todayEvents.length);
 
       // 1. Hourly View (Last 1 Hour: 12 intervals of 5 minutes)
       if (timeframe === '1H') {
-        if (allTargetsInactive || relevantFootfalls.length === 0) {
+        if (allOutletsInactive || relevantFootfalls.length === 0) {
           return [];
         }
         const points = [];
@@ -1013,7 +968,7 @@ const Analysis = () => {
       if (timeframe === 'Today') {
         const eventsToUse = todayEvents;
         const visitsToUse = totalTodayVisits;
-        if (allTargetsInactive || (eventsToUse.length === 0 && visitsToUse === 0)) {
+        if (allOutletsInactive || (eventsToUse.length === 0 && visitsToUse === 0)) {
           return [];
         }
         const hourly = [];
@@ -1087,8 +1042,8 @@ const Analysis = () => {
       // or yesterday+today hourly spans when usage only exists in the last 2 days.
       if (timeframe === '2D') {
         const hasOlderHistory = scopedHistory.some(r => r.dateYmd && r.dateYmd < yesterdayYmd);
-        const activeTodayVisits = allTargetsInactive ? 0 : totalTodayVisits;
-        const activeTodayEvents = allTargetsInactive ? [] : todayEvents;
+        const activeTodayVisits = allOutletsInactive ? 0 : totalTodayVisits;
+        const activeTodayEvents = allOutletsInactive ? [] : todayEvents;
         const hasRecent2D = totalYestVisits > 0 || activeTodayVisits > 0 || yestEvents.length > 0 || activeTodayEvents.length > 0;
 
         if ((hasOlderHistory || !hasRecent2D) && scopedHistory.length > 0) {
@@ -1106,7 +1061,7 @@ const Analysis = () => {
           { label: `${yesterdayStrShort} 01:00 PM`, isYest: true, hStart: 12, hEnd: 14, ratio: 0.50 },
           { label: `${yesterdayStrShort} 05:00 PM`, isYest: true, hStart: 15, hEnd: 18, ratio: 0.30 },
           { label: `${yesterdayStrShort} 09:00 PM`, isYest: true, hStart: 19, hEnd: 23, ratio: 0.05 },
-          ...(allTargetsInactive ? [] : [
+          ...(allOutletsInactive ? [] : [
             { label: `${todayStrShort} 08:00 AM`, isYest: false, hStart: 6, hEnd: 9, ratio: 0.20 },
             { label: `${todayStrShort} 11:00 AM`, isYest: false, hStart: 10, hEnd: 12, ratio: 0.35 },
             { label: `${todayStrShort} 02:00 PM`, isYest: false, hStart: 13, hEnd: 15, ratio: 0.30 },
@@ -1155,7 +1110,7 @@ const Analysis = () => {
       if (timeframe === '30D' || timeframe === 'Monthly') {
         if (scopedHistory.length === 0) return [];
         const days30 = [];
-        for (let i = 29; i >= (allTargetsInactive ? 1 : 0); i--) {
+        for (let i = 29; i >= (allOutletsInactive ? 1 : 0); i--) {
           const dt = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
           const ymd = fmtYmd(dt);
           const dateKey = fmtShort(dt);
@@ -1186,7 +1141,7 @@ const Analysis = () => {
       // Default: Last 7 Days Daily User Footfall strictly (for 'Weekly' / 7D)
       if (scopedHistory.length === 0) return [];
       const sevenDays = [];
-      for (let i = 6; i >= (allTargetsInactive ? 1 : 0); i--) {
+      for (let i = 6; i >= (allOutletsInactive ? 1 : 0); i--) {
         const dt = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
         const ymd = fmtYmd(dt);
         const dateKey = fmtShort(dt);
@@ -1199,7 +1154,7 @@ const Analysis = () => {
 
     // 1. Hourly View (Last 1 hour of live packets)
     if (timeframe === '1H') {
-      if (allTargetsInactive || !Array.isArray(relevantReadings) || relevantReadings.length === 0) {
+      if (allOutletsInactive || !Array.isArray(relevantReadings) || relevantReadings.length === 0) {
         return [];
       }
       const oneHourAgo = now.getTime() - 60 * 60 * 1000;
@@ -1216,7 +1171,7 @@ const Analysis = () => {
 
     // 2. Today View (All readings strictly belonging to today)
     if (timeframe === 'Today') {
-      if (allTargetsInactive || !Array.isArray(relevantReadings) || relevantReadings.length === 0) {
+      if (allOutletsInactive || !Array.isArray(relevantReadings) || relevantReadings.length === 0) {
         return [];
       }
       const todayItems = relevantReadings
@@ -1257,7 +1212,7 @@ const Analysis = () => {
           if (isNaN(d.getTime())) return false;
           const ymd = fmtYmd(d);
           if (ymd === yesterdayYmd) return true;
-          return !allTargetsInactive && ymd === todayYmd;
+          return !allOutletsInactive && ymd === todayYmd;
         })
         .reverse();
       if (twoDayItems.length === 0) return [];
@@ -1371,12 +1326,12 @@ const Analysis = () => {
   const smokeWarnLimit = toNumOrNull(activeThresholdMachine?.smoke_limit_low ?? activeThresholdMachine?.smokeLimitLow) ?? 100;
   const smokeDangerLimit = toNumOrNull(activeThresholdMachine?.smoke_limit_danger ?? activeThresholdMachine?.smokeLimitDanger) ?? 300;
 
-  const displayedTempData = useMemo(() => getTimeframeData('temp', chartTimeframes.temp, tempData, baseLiveValues.temp), [chartTimeframes.temp, tempData, baseLiveValues.temp, relevantReadings, allTargetsInactive]);
-  const displayedHumidityData = useMemo(() => getTimeframeData('humidity', chartTimeframes.humidity, humidityData, baseLiveValues.hum), [chartTimeframes.humidity, humidityData, baseLiveValues.hum, relevantReadings, allTargetsInactive]);
-  const displayedOdourData = useMemo(() => getTimeframeData('odour', chartTimeframes.odour, odourData, baseLiveValues.odour), [chartTimeframes.odour, odourData, baseLiveValues.odour, relevantReadings, allTargetsInactive]);
-  const displayedSmokeData = useMemo(() => getTimeframeData('smoke', chartTimeframes.smoke, smokeData, baseLiveValues.smoke ?? 0), [chartTimeframes.smoke, smokeData, baseLiveValues.smoke, relevantReadings, allTargetsInactive]);
-  const displayedWaterData = useMemo(() => getTimeframeData('water', chartTimeframes.water, waterData, baseLiveValues.water), [chartTimeframes.water, waterData, baseLiveValues.water, relevantReadings, allTargetsInactive]);
-  const displayedUsageData = useMemo(() => getTimeframeData('usage', chartTimeframes.usage, usageData, baseLiveValues.visits), [chartTimeframes.usage, usageData, baseLiveValues.visits, relevantFootfalls, allTargetsInactive]);
+  const displayedTempData = useMemo(() => getTimeframeData('temp', chartTimeframes.temp, tempData, baseLiveValues.temp), [chartTimeframes.temp, tempData, baseLiveValues.temp, relevantReadings, allOutletsInactive]);
+  const displayedHumidityData = useMemo(() => getTimeframeData('humidity', chartTimeframes.humidity, humidityData, baseLiveValues.hum), [chartTimeframes.humidity, humidityData, baseLiveValues.hum, relevantReadings, allOutletsInactive]);
+  const displayedOdourData = useMemo(() => getTimeframeData('odour', chartTimeframes.odour, odourData, baseLiveValues.odour), [chartTimeframes.odour, odourData, baseLiveValues.odour, relevantReadings, allOutletsInactive]);
+  const displayedSmokeData = useMemo(() => getTimeframeData('smoke', chartTimeframes.smoke, smokeData, baseLiveValues.smoke ?? 0), [chartTimeframes.smoke, smokeData, baseLiveValues.smoke, relevantReadings, allOutletsInactive]);
+  const displayedWaterData = useMemo(() => getTimeframeData('water', chartTimeframes.water, waterData, baseLiveValues.water), [chartTimeframes.water, waterData, baseLiveValues.water, relevantReadings, allOutletsInactive]);
+  const displayedUsageData = useMemo(() => getTimeframeData('usage', chartTimeframes.usage, usageData, baseLiveValues.visits), [chartTimeframes.usage, usageData, baseLiveValues.visits, relevantFootfalls, allOutletsInactive]);
 
   // Stats for Share Market Header Strips
   const tempStats = useMemo(() => calcStats(displayedTempData, 'value'), [displayedTempData]);
@@ -1514,6 +1469,12 @@ const Analysis = () => {
     }
   };
 
+  const reportOutlet = resolveReportOutlet(
+    omcRos, filteredMachinesForDropdown,
+    isRoUser ? (user?.roId ?? user?.ro_id ?? currentRo?.id) : selectedRo, selectedMachine
+  );
+  const reportRoName = reportOutlet?.name ?? (isRoUser ? currentRoName : (selectedRo === 'All' ? 'All ROs' : 'Selected RO'));
+
   const handleExportPDF = async () => {
     try {
       setIsExporting(true);
@@ -1533,7 +1494,7 @@ const Analysis = () => {
         if (el) {
           try {
             const canvas = await html2canvas(el, {
-              scale: 3,
+              scale: 2,
               backgroundColor: '#ffffff',
               useCORS: true,
               logging: false,
@@ -1611,7 +1572,8 @@ const Analysis = () => {
         {
           hideTable: true,
           clientName: activeOmcName,
-          roName: selectedRo !== 'All' ? (omcRos.find(r => String(r.id) === String(selectedRo))?.name || 'Selected RO') : 'All ROs',
+          roName: reportRoName,
+          reportLogo: reportOutlet?.report_logo,
           machineName: activeMachineName,
           dateRange: `${periodBase} (${unifiedInterval})`,
           generatedBy: getGeneratedByLabel(user),
@@ -1724,7 +1686,8 @@ const Analysis = () => {
           }
           return selectedClient !== 'All' ? selectedClient : 'All';
         })()}
-        roName={isRoUser ? (currentRoName || 'Retail Outlet') : (selectedRo !== 'All' ? (omcRos.find(r => String(r.id) === String(selectedRo))?.name || 'Selected RO') : 'All ROs')}
+        roName={reportRoName}
+        reportLogo={reportOutlet?.report_logo}
         machineName={selectedMachine !== 'All' ? (machines.find(m => String(m.id) === String(selectedMachine))?.name || selectedMachine) : 'All Machines'}
         dateRange={filterType === 'Financial Year' ? financialYear : `${fromDate || 'Start'} to ${toDate || 'End'}`}
       />
