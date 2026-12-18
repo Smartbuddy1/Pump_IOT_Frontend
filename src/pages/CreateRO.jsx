@@ -4,9 +4,23 @@ import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { toast } from 'react-toastify';
 import api from '../services/api';
+import { encodeReportLogo } from '../utils/reportLogo';
 import { isOmcAdminUser, resolveAssignedOmc } from '../utils/roleUtils';
 
 const CreateRO = () => {
+  const uploadLogo = async (ro, file) => {
+    if (!file) return;
+    let image;
+    try {
+      if (!['image/png', 'image/jpeg'].includes(file.type) || file.size > 5000000) throw new Error('Select a PNG or JPEG under 5 MB');
+      image = await createImageBitmap(file);
+      const logo = encodeReportLogo(image);
+      await api.put(`/ro/${ro.id}/report-logo`, { logo });
+      toast.success(`Report logo saved for ${ro.name}`);
+    } catch (error) {
+      toast.error(error.response?.data?.message || error.message || 'Logo upload failed');
+    } finally { image?.close(); }
+  };
   const navigate = useNavigate();
   const location = useLocation();
   const { user } = useAuth();
@@ -495,6 +509,10 @@ const CreateRO = () => {
                           <button onClick={() => openModal('view', { ...ro, displayId })} title="View Details" style={{ background: 'transparent', border: '1px solid var(--border-color)', borderRadius: '4px', padding: '0.35rem', cursor: 'pointer', color: '#3b82f6', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.2s' }}>
                             <Eye size={16} />
                           </button>
+                          <label style={{ cursor: 'pointer' }}>Report logo
+                            <input type="file" aria-label={`Upload report logo for ${ro.name}`} accept="image/png,image/jpeg" style={{maxWidth: 110}}
+                              onChange={e => { const file = e.target.files[0]; e.target.value = ''; uploadLogo(ro, file); }} />
+                          </label>
                           <button onClick={() => openModal('edit', { ...ro, displayId })} title="Edit" style={{ background: 'transparent', border: '1px solid var(--border-color)', borderRadius: '4px', padding: '0.35rem', cursor: 'pointer', color: '#10b981', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.2s' }}>
                             <Edit size={16} />
                           </button>
